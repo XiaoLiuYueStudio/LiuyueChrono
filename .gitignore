@@ -1,0 +1,17 @@
+/dist/
+__pycache__/
+*.pyc
+*.zip
+*.log
+*.bak
+*.old
+.env*
+WTF/
+Logs/
+SavedVariables/
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+/Chrono_*/

@@ -1,0 +1,88 @@
+## Interface: 38002
+## Title: 小六月·时光
+## Notes: 全职业手法提示、首领机制与社区扩展
+## Author: 六月耶与社区贡献者
+## Version: 1.2.0
+## Dependencies: AzeUI
+## SavedVariables: LiuyueChronoCommunityDB
+## SavedVariablesPerCharacter: LiuyueChronoCommunityCharDB
+LiuyueChrono_Events.lua
+LiuyueChrono_Config.lua
+LiuyueChrono.lua
+LiuyueChrono_CombatState.lua
+LiuyueChrono_Util.lua
+LiuyueChrono_V2.lua
+LiuyueChrono_BurstGate.lua
+LiuyueChrono_BossPhases.lua
+LiuyueChrono_CastWatch.lua
+LiuyueChrono_ColdBloodPlan.lua
+LiuyueChrono_ShadowStepPlan.lua
+LiuyueChrono_ToTTarget.lua
+LiuyueChrono_TargetPolicy.lua
+LiuyueChrono_Dispel.lua
+LiuyueChrono_AutoDispel.lua
+LiuyueChrono_V2_Enemies.lua
+LiuyueChrono_V2_Burst.lua
+LiuyueChrono_V2_Boss.lua
+LiuyueChrono_V2_Survive.lua
+LiuyueChrono_V2_Aux.lua
+LiuyueChrono_V2_CastGuard.lua
+LiuyueChrono_V2_Move.lua
+LiuyueChrono_BossStrats.lua
+LiuyueChrono_BossClock.lua
+LiuyueChrono_Interrupt.lua
+LiuyueChrono_APL.lua
+LiuyueChrono_BossReact.lua
+LiuyueChrono_Racial.lua
+LiuyueChrono_Registry.lua
+LiuyueChrono_PotionManager.lua
+LiuyueChrono_VanishPlanner.lua
+LiuyueChrono_FightEstimator.lua
+LiuyueChrono_CDPlan.lua
+LiuyueChrono_AuxManager.lua
+LiuyueChrono_HealKit.lua
+LiuyueChrono_Rotation_Subtlety.lua
+LiuyueChrono_Rotation_SubtletyCombat.lua
+LiuyueChrono_Rotation_Assassination.lua
+LiuyueChrono_Rotation_Combat.lua
+LiuyueChrono_Rotation_FeralCat.lua
+LiuyueChrono_Rotation_FeralBear.lua
+LiuyueChrono_Rotation_Retribution.lua
+LiuyueChrono_Rotation_Balance.lua
+LiuyueChrono_Rotation_FrostMage.lua
+LiuyueChrono_Rotation_FrostMageVariant.lua
+LiuyueChrono_Rotation_FireMage.lua
+LiuyueChrono_Rotation_ArcaneMage.lua
+LiuyueChrono_WarlockDots.lua
+LiuyueChrono_Rotation_Destruction.lua
+LiuyueChrono_Rotation_Elemental.lua
+LiuyueChrono_Rotation_Enhancement.lua
+LiuyueChrono_Rotation_Arms.lua
+LiuyueChrono_Rotation_Fury.lua
+LiuyueChrono_Rotation_ProtectionWarrior.lua
+LiuyueChrono_Rotation_RevengeLeveling.lua
+LiuyueChrono_Rotation_FrostDK.lua
+LiuyueChrono_Rotation_FrostDK_Blood.lua
+LiuyueChrono_Rotation_FrostDK_Unholy.lua
+LiuyueChrono_Rotation_Demonology.lua
+LiuyueChrono_Rotation_Shadow.lua
+LiuyueChrono_Hunter.lua
+LiuyueChrono_Rotation_BeastMastery.lua
+LiuyueChrono_Rotation_Marksmanship.lua
+LiuyueChrono_Rotation_Survival.lua
+LiuyueChrono_Rotation_BloodDK.lua
+LiuyueChrono_Rotation_Protection.lua
+LiuyueChrono_Rotation_UnholyDK.lua
+LiuyueChrono_Rotation_BloodDPS.lua
+LiuyueChrono_Rotation_DKVariants.lua
+LiuyueChrono_Rotation_Affliction.lua
+LiuyueChrono_Rotation_RestorationDruid.lua
+LiuyueChrono_Rotation_HolyPaladin.lua
+LiuyueChrono_Rotation_Discipline.lua
+LiuyueChrono_Rotation_HolyPriest.lua
+LiuyueChrono_Rotation_RestorationShaman.lua
+LiuyueChrono_RotationSkills.lua
+LiuyueChrono_RotationRules.lua
+LiuyueChrono_TalentCheck.lua
+LiuyueChrono_BombCombo.lua
+Community.lua

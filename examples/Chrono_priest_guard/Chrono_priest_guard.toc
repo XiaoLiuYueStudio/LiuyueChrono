@@ -1,0 +1,5 @@
+## Interface: 38002
+## Title: Chrono_priest_guard
+## Version: 1.0.0
+## Dependencies: LiuyueChrono
+Hint.lua

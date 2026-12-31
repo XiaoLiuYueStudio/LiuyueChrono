@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<title>小六月 · 扩展工坊</title>
+<link rel="stylesheet" href="studio.css">
+<header><div class="mark">六</div><b>小六月 · 时光</b><span>开发者工具</span><small>SDK 1　/　离线模式</small></header>
+<main>
+  <h1>创建战斗提示</h1>
+  <p>设置触发条件，预览效果，再把扩展装进游戏。所有内容保留在本地。</p>
+  <div class="layout">
+    <section>
+      <h2>触发条件</h2>
+      <form id="edit">
+        <label>扩展标识<input id="key" value="priest_guard" spellcheck="false" maxlength="32"></label>
+        <label>适用职业<select id="cls"></select></label>
+        <div class="row"><label>生命值不高于<output id="value">35%</output><input id="hp" type="range" min="1" max="100" value="35"></label>
+        <label>首领编号<input id="boss" type="number" min="0" max="99999" value="0"></label></div>
+        <p>仅战斗中生效。编号填 0 表示所有战斗，658 表示埃兰之影。</p>
+        <label>提示内容<input id="message" value="血量较低，注意自保" maxlength="60" autocomplete="off"></label>
+      </form>
+      <h3>触发预览</h3>
+      <div class="preview"><div class="cross">✦</div><div><b id="preview"></b><div id="condition"></div></div></div>
+    </section>
+    <section>
+      <h2>扩展源码</h2>
+      <nav><button id="lua" aria-pressed="true">Hint.lua</button><button id="toc" aria-pressed="false">.toc</button></nav>
+      <pre id="code" tabindex="0"></pre>
+      <div class="buttons"><button id="copy">复制当前文件</button><button id="download" class="primary">下载扩展 ZIP</button></div>
+      <p id="notice" role="status"></p>
+    </section>
+  </div>
+  <footer>
+    <div><b>安装与贡献</b><p>将 ZIP 解压到 Interface/AddOns，启用小六月和扩展。验证后把扩展目录放入仓库的 examples/，附上测试步骤。</p></div>
+    <div class="links"><a href="https://github.com/dreamwwb-cmyk/LiuyueChrono/fork" target="_blank" rel="noopener noreferrer">创建分支仓库 ↗</a><a href="https://github.com/dreamwwb-cmyk/LiuyueChrono/compare" target="_blank" rel="noopener noreferrer">提交 PR ↗</a></div>
+  </footer>
+</main>
+<script src="sdk.js"></script><script src="zip.js"></script><script src="studio.js"></script>
+</html>

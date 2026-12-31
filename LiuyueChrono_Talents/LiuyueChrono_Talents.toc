@@ -1,0 +1,6 @@
+## Interface: 38002
+## Title: 小六月·天赋对照
+## Version: 1.2.0
+## Dependencies: LiuyueChrono
+Presets.lua
+Panel.lua

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>小六月·手法复盘</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;color:#edf3f9;background:#101720;--line:#344961;--accent:#a4d7ff}
+[hidden]{display:none!important}body{max-width:1080px;margin:0 auto;padding:40px 20px 72px}header{margin-bottom:24px} h1,h2,h3{line-height:1.2}h1{margin:0;font-size:2rem}h2{font-size:1.25rem}h3{margin:0 0 12px;font-size:1.05rem}p{line-height:1.6}
+section{border:1px solid var(--line);border-radius:12px;background:#172333;padding:18px 20px;margin:14px 0}.fields,.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+label{display:block;margin:6px 0;color:#d5e6f6}select,input[type=file],button{font:inherit;width:100%;box-sizing:border-box;padding:9px;margin-top:7px;border-radius:6px;border:1px solid #4c6581;background:#111d2a;color:inherit}button{width:auto;padding-inline:18px;background:#a4d7ff;color:#102339;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+small,.muted{color:#b4c6d9}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;white-space:nowrap}th{color:var(--accent)}strong{color:var(--accent)}.metric{font-size:1.6rem;color:var(--accent);font-weight:700}summary{cursor:pointer}details{margin-block:12px} #status{min-height:1.5rem;margin:12px 0 0}
+</style>
+<script defer src="ReviewCore.js"></script>
+<script defer src="ReviewUI.js"></script>
+</head>
+<body>
+<header><h1>小六月·手法复盘</h1><p class="muted">时光服 · 本地高级战斗日志</p></header>
+<section aria-label="选择战斗">
+  <label>战斗日志 <input type="file" id="file" accept=".txt,.log,text/plain"></label>
+  <small>在游戏设置开启高级战斗日志，开打前输入 /combatlog。打完后从游戏的 Logs 目录选择 WoWCombatLog 文件。</small>
+  <div class="fields">
+    <label>首领战 <select id="fight" disabled></select></label>
+    <label>分析角色 <select id="actor" disabled></select></label>
+    <label>同角色参考场次 <select id="reference" disabled></select></label>
+  </div>
+  <label id="compareCheck" hidden><input type="checkbox" id="comparable"> 我确认两场装备、天赋和团本打法可比</label>
+  <button id="analyze" disabled>生成复盘</button>
+  <p id="status" role="status" aria-live="polite"></p>
+</section>
+<main id="report"></main>
+</body>
+</html>

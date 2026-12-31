@@ -1,0 +1,14 @@
+## Interface: 38002
+## Title: |cffFFD100AzeUI|r 面板库
+## Notes: 艾泽工坊插件 UI 库（暴雪默认 UI 口径 · 跨版本动画层 · LibStub 可引用）
+## Author: 艾泽工坊
+## Version: 0.3.0
+## X-Category: Library
+
+Theme.lua
+AzeUI.lua
+Anim\easing.lua
+Anim\tween.lua
+Widgets_v02.lua
+Widgets_v03.lua
+LibStub.lua
