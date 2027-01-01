@@ -71,7 +71,7 @@ listener:SetScript("OnEvent", function(_, event)
 end)
 
 local function GetNextSpell()
-    if Hunter.VolleyChannel() then return Hunter.Wait end
+    if Hunter.VolleyChannel() or (LiuyueChrono:GetSpecConfig("hunterGround")==2 and SpellIsTargeting and SpellIsTargeting()) then return Hunter.Wait end
     local switch = Hunter.TargetAction()
     if switch then return switch end
     local inCombat = Util.InCombat()
@@ -87,10 +87,13 @@ local function GetNextSpell()
         local viper = CS:GetBuff("player", S.Viper, "HELPFUL") ~= 0
         local mana = Util.ManaPercent()
         if not viper and mana <= 22 and inCombat and Hunter.Ready(S.Viper, gcd, win) then return S.Viper end
-        if (not viper or mana >= 55) and CS:GetBuff("player", S.DragonHawk, "HELPFUL") == 0
+        if (not viper or mana >= 55 or (Hunter.HawkDue and Hunter.HawkDue(mana,inCombat))) and CS:GetBuff("player", S.DragonHawk, "HELPFUL") == 0
             and Hunter.Ready(S.DragonHawk, gcd, win) then return S.DragonHawk end
     end
-    if not inCombat and not UnitExists("pet") and Hunter.Ready(S.PetMacro, gcd, win) then return S.PetMacro end
+    if Hunter.PetCare then
+        local pet=Hunter.PetCare(inCombat,moving)
+        if pet then return pet end
+    elseif not inCombat and not UnitExists("pet") and Hunter.Ready(S.PetMacro,gcd,win) then return S.PetMacro end
     if not Hunter.Hostile("target") then return Hunter.Wait end
 
     local isBoss = APL:IsTargetBossUnit()
@@ -112,7 +115,7 @@ local function GetNextSpell()
             if md then return md end
             local castWindow = Hunter.PullWithin(prepull, "hunterPullSteady", 2)
             if Hunter.PullWithin(prepull, "hunterPullTrap", 4) and not castWindow and cfg("enablePreTrap")
-                and Hunter.OfferTrap("survival", gcd, win) then return S.TrapLauncher end
+                and Hunter.OfferTrap("survival", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
             if castWindow and not moving and not UnitCastingInfo("player") and shot(S.SteadyShot) then
                 return S.SteadyShot
             end
@@ -126,7 +129,7 @@ local function GetNextSpell()
     if tranq then return tranq end
     local execute = LiuyueChrono.RotationSkills.Allowed("survival", S.KillShot) and Hunter.SecondaryKill(gcd, win)
     if execute then return execute end
-    local md = cfg("enableMisdirection") and Hunter.MisdirectionAction(gcd, win)
+    local md = cfg("enableMisdirection") and (Hunter.MisdirectNow or Hunter.MisdirectionAction)(gcd,win,true)
     if md then return md end
 
     local shots = recentExplosive[UnitGUID("target")]
@@ -160,15 +163,17 @@ local function GetNextSpell()
     local multiCD = rank and Util.CD(rank, gcd) or 999
     local cleave = mode ~= "single" and not Hunter.CleaveBlocked("target")
         and (mode == "aoe" or Hunter.RangedCount(cfg("aoeThreshold") or 2) >= (cfg("aoeThreshold") or 2))
-    local multiAllowed = rank and not moving and mode ~= "single" and Hunter.CleaveSafe()
+    local aim=cfg("hunterAimedMode")
+    local preferAim=aim=="prefer" and shot(S.AimedShot)
+    local multiAllowed = not preferAim and rank and not moving and mode ~= "single" and Hunter.CleaveSafe()
         and (cleave or not Hunter.HasLegendaryBow())
-    if cleave and Hunter.MultiReady(rank, multiCD, win, moving) then return S.MultiShot end
+    if multiAllowed and cleave and Hunter.MultiReady(rank, multiCD, win, moving) then return S.MultiShot end
 
     local dotAllowed = Hunter.DotAllowed("target")
     local canTrap = cfg("enableAutoTrap") and mode ~= "single" and (isBoss or cleave)
         and not Hunter.CleaveBlocked("target") and Hunter.Worth(ttd, 7)
     local wantTrap = canTrap and GetUnitSpeed("target") == 0
-    if wantTrap and trap <= gcd and Hunter.OfferTrap("survival", gcd, win) then return S.TrapLauncher end
+    if wantTrap and trap <= gcd and Hunter.OfferTrap("survival", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
     -- 短暂挪位时先用其它射击，避免黑箭吃掉刚转好的陷阱共冷却。持续移动仍允许黑箭。
     local reserveTrap = false
     if canTrap and not wantTrap and trap <= gcd and Hunter.TrapReady("survival", gcd, win) then
@@ -181,14 +186,14 @@ local function GetNextSpell()
     if dotAllowed and Hunter.Worth(ttd, 8) and not reserveTrap and (trap > 15 or not wantTrap) and shot(S.BlackArrow) then
         return S.BlackArrow
     end
-    if dotAllowed and sting == 0 and Hunter.Worth(ttd, 8) and shot(S.SerpentSting) then return S.SerpentSting end
+    if dotAllowed and sting == 0 and Hunter.Worth(ttd, Hunter.StingTime and Hunter.StingTime(8) or 8) and shot(S.SerpentSting) then return S.SerpentSting end
     if multiAllowed and Hunter.MultiReady(rank, multiCD, win, moving) then return S.MultiShot end
     if Hunter.CanVolley(gcd, win, moving, mode) then return Hunter.Volley end
     if Hunter.Worth(ttd, 7) then
         local secondary = Hunter.SecondarySting(gcd, win)
         if secondary then return secondary end
     end
-    if Hunter.AimedMode(moving, "always") and shot(S.AimedShot) then return S.AimedShot end
+    if (preferAim or Hunter.AimedMode(moving, "always")) and shot(S.AimedShot) then return S.AimedShot end
 
     local explosiveCD = LiuyueChrono.RotationSkills.Allowed("survival", S.Explosive4)
         and Hunter.Cooldown(S.Explosive4, gcd, "爆炸射击") or 999
@@ -226,7 +231,7 @@ local SURVIVAL_ACTIONS = {
     {3045,    "macro", "/cast 狮心(种族特长)\n/cast 石像形态(种族特长)\n/cast 血性狂怒(种族特长)\n/cast 狂暴(种族特长)\n/cast 野性呼唤\n/use 10\n/use 13\n/use 14\n/cast 急速射击"},
     {425777, "macro", "/startattack\n/cast [@cursor] 陷阱发射器：爆炸陷阱\n/use [@cursor,combat,group:raid] 萨隆邪铁炸弹"},
     {34477, "macro", "/cast [@focus,help,nodead][@targettarget,help,nodead] 误导"},
-    {883, "macro", "/startattack\n/cast [nopet] 召唤宠物"},
+    {883, "macro", "/cast [nopet] 召唤宠物"},
     {9999994, "macro", "/startattack\n/cast 狮心(种族特长)\n/cast 石像形态(种族特长)\n/cast 血性狂怒(种族特长)\n/cast 狂暴(种族特长)\n/cast 杀戮命令\n/cast 野性呼唤\n/use 13\n/use 14\n/cast 杀戮射击"},
 }
 

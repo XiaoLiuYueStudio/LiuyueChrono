@@ -1,10 +1,10 @@
 -- ============================================================
 -- 奶德（恢复德鲁伊）治疗循环
 -- ==========================================
--- 决策骨架（战斗中每 0.5 秒重算一次，GCD 窗口内复用缓存结果）：
--- 形态   决策首位：生命之树已学且未在树形态先变树（瞬发，治疗加成光环）
--- 急救   迅捷治愈(回春/愈合在身且缺口≥阈值) > 树皮(低血保命)
+-- 决策骨架（常规半秒缓存，急救和回蓝使用短缓存）：
+-- 急救   全队比较有效血量后，自然迅捷+触 > 迅捷治愈 > 树皮
 -- 危急   血量百分比<急救线 → 直读强刷（不受缺口阈值限制）
+-- 续航   战斗中按目标和蓝量激活，再维护树形态及常规治疗
 -- 群抬   野性成长：坦克 > 近战 > 缺口最大者（缺口≥阈值才放）
 -- 坦克   愈合 > 滋养/触
 -- 团刷   血肉成灰特判 > 缺口最大者滋养 > 回春分层铺设（坦克>缺口最大者>近战>远程>自己垫底）
@@ -29,6 +29,8 @@ local S = {
     Nourish   = 50464,    -- 滋养
     Regrowth  = 48443,    -- 愈合
     HealTouch = 48378,    -- 治疗之触
+    NS        = 17116,    -- 自然迅捷
+    Innervate = 29166,    -- 激活
     Lifebloom = 48451,    -- 生命绽放
     Barkskin  = 22812,    -- 树皮术（标准 ID；备选 ID 1283513，下方运行时探测）
     Thorns    = 53307,    -- 荆棘术（最高等级，用名称匹配其他等级）
@@ -96,8 +98,12 @@ local function GetDefaultConfig()
         lifebloomTankOnly   = false,  -- 生命绽放只给当前坦克
 
         -- 保命/功能（FOHL: HF_SPS / HF_JH / HF_FS / HF_ZDJR / HF_JJS / HF_XF）
-        autoInnervate       = false,  -- 自动激活（低蓝触发）
-        innervateManaPct    = 25,     -- 激活触发蓝量百分比
+        autoInnervate       = false,  -- 激活提示（低蓝触发）
+        innervateManaPct    = 30,     -- 旧存档仍按原值
+        innervateTarget     = 1,      -- 仅自己 / 自己优先 / 仅选中的队友
+        innervateAllyPct    = 50,
+        nsMode              = 1,      -- 全员 / 坦克与自己 / 禁用
+        nsPercent           = 40,
         autoRebirth         = false,  -- 战斗中自动复生死亡队友
         autoRebirthOOC      = false,  -- 脱战后自动救人（起死回生）
         thornsOnTank        = false,  -- 空闲时给坦克补荆棘术
@@ -122,16 +128,19 @@ end
 -- 加载期读取（影响席位表构建，改动需 /reload 生效）
 local function LoadFlag(key)
     local db = LiuyueChronoCommunityDB
-    if not db or type(db.specConfigs) ~= "table" then return false end
-    local cfg = db.specConfigs["resto_druid"]
-    return (type(cfg) == "table") and (cfg[key] == true)
+    if not db then return false end
+    local cfg = db.specs and db.specs.resto_druid
+    if type(cfg) == "table" and cfg[key] ~= nil then return cfg[key] == true end
+    local legacy = db.specConfigs and db.specConfigs.resto_druid
+    return type(legacy) == "table" and legacy[key] == true
 end
 local useHT       = LoadFlag("useHealingTouch")
 local support40   = LoadFlag("support40BG")
 
 -- 在途追踪：滋养(或触)与愈合读条中，目标缺口扣预计量
 local tracker = HK.NewCastTracker({
-    { id = useHT and S.HealTouch or S.Nourish, predict = 6000, unlockOnSuccess = true },
+    { id = S.HealTouch, predict = 6000, unlockOnSuccess = true },
+    { id = S.Nourish, predict = 6000, unlockOnSuccess = true },
     { id = S.Regrowth, predict = 4500, unlockOnSuccess = true },
 })
 
@@ -142,7 +151,8 @@ local tracker = HK.NewCastTracker({
 local UNITS = HK.BuildUnits(false, support40)
 
 local function CastMacroText(unit, spellId)
-    return "/cast [@" .. unit .. ",help,nodead] " .. (Util.SpellName(spellId) or "")
+    local fallback = spellId == S.Innervate and "激活" or spellId == S.HealTouch and "治疗之触" or ""
+    return "/cast [@" .. unit .. ",help,nodead] " .. (Util.SpellName(spellId) or fallback)
 end
 
 -- 每人七个动作编号固定，回春和绽放各保留一位，切换偏好无需重建宏。
@@ -197,10 +207,43 @@ local function Seat(spellId, unit)
     return m and m[unit] or NOOP_ID
 end
 
+-- 社区版只登记技能和建议目标，不拼接施法命令。
+local function Hint(id, unit, label)
+    local n = #RESTO_ACTIONS + 1
+    RESTO_ACTIONS[n] = { n, "spell", Util.SpellName(id), GetSpellTexture(id), hint=label, unit=unit }
+    return n
+end
+local nsSeats = {}
+seatOf[S.HealTouch] = seatOf[S.HealTouch] or {}
+for _,unit in ipairs(UNITS) do
+    if useHT then
+        local entry = RESTO_ACTIONS[seatOf[S.HealTouch][unit]]
+        entry.hint, entry.unit = "治疗之触", unit
+    else
+        seatOf[S.HealTouch][unit] = Hint(S.HealTouch, unit, "治疗之触")
+    end
+    nsSeats[unit] = Hint(S.NS, unit, "自然迅捷＋治疗之触")
+end
+local manaSelf = Hint(S.Innervate, "player", "激活")
+local manaTarget = Hint(S.Innervate, "target", "激活")
+
 -- ==========================================
 -- 决策引擎
 -- ==========================================
 local lastCalcTime, lastSeatID = 0, nil
+local quickCheck, urgentTarget, urgentHealth, urgentIncoming, swiftTouch
+local rescueLine, healthChanged = 0, false
+
+-- 半秒缓存期间有人跌入急救线时，提前检查。事件里只看变化的单位，不遍历团队。
+local function OnHealth(unit)
+    if healthChanged or not lastSeatID or not unit or GetTime() - lastCalcTime >= 0.5 then return end
+    if unit ~= "player" and not unit:match("^party%d+$") and not unit:match("^raid%d+$") then return end
+    local hp = UnitHealth(unit)
+    if hp and hp > 0 and hp * 100 <= rescueLine * UnitHealthMax(unit) then healthChanged = true end
+end
+if LiuyueChrono.RegisterEvent and select(2, UnitClass("player")) == "DRUID" then
+    LiuyueChrono:RegisterEvent("UNIT_HEALTH", OnHealth)
+end
 
 local function Cfg(key, default)
     local v = LiuyueChrono:GetSpecConfig(key)
@@ -265,6 +308,49 @@ local function Learned(id)
     return name and skills.Learned(name, id) and true or false
 end
 
+local function Available(id)
+    if not Learned(id) or not HK.SpellReady(id) then return false end
+    if not IsUsableSpell then return true end
+    local usable, noMana = IsUsableSpell(Util.SpellName(id) or id)
+    return usable and not noMana
+end
+
+-- HealthGap 已抵扣本人的读条。客户端的在途量也含自己，两种估计取较小缺口。
+local function RescueGap(info)
+    local gap = info.gap
+    if gap > 0 and UnitGetIncomingHeals then
+        local healing = UnitGetIncomingHeals(info.unit) or 0
+        if healing > 0 then
+            gap = math.min(gap, math.max(0, info.hpMax - UnitHealth(info.unit) - healing))
+        end
+    end
+    return gap
+end
+
+local function NeedsMana(unit, percent)
+    local maximum = UnitPowerMax(unit, 0) or 0
+    local current = UnitPower(unit, 0)
+    return maximum > 0 and current and current * 100 <= percent * maximum
+        and not HK.HasAura(unit, S.Innervate, false, false)
+end
+
+local function ManaAction()
+    if not Cfg("autoInnervate", false) or not UnitAffectingCombat("player")
+        or UnitIsDeadOrGhost("player") or not Available(S.Innervate) then return end
+    local mode = Cfg("innervateTarget", 1)
+    if (mode == 1 or mode == 2) and NeedsMana("player", Cfg("innervateManaPct", 30)) then
+        return manaSelf
+    end
+    if (mode == 2 or mode == 3) and UnitExists("target") and UnitIsPlayer("target")
+        and not UnitIsUnit("target", "player")
+        and ((UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target")))
+        and HK.Healable("target", S.Innervate)
+        and (not UnitPowerType or UnitPowerType("target") == 0)
+        and NeedsMana("target", Cfg("innervateAllyPct", 50)) then
+        return manaTarget
+    end
+end
+
 local function Decide(unitList)
     local cfgTankHP     = Cfg("tankHealth", 40000)
     local cfgSwiftGap   = Cfg("swiftmendGap", 8000)
@@ -285,9 +371,9 @@ local function Decide(unitList)
     local enLB        = Cfg("enableLifebloom", true) and Learned(S.Lifebloom)
     local enHotAny    = enRejuv or enLB
 
-    if KnowsTreeForm() and not InTreeForm() and HK.SpellReady(S.TreeForm) then
-        return TREE_SEAT_ID
-    end
+    local nsMode = Cfg("nsMode", 1)
+    local nsLimit = Cfg("nsPercent", 40)
+    rescueLine = math.max(cfgEmergPct, nsMode ~= 3 and nsLimit or 0)
 
     local clearcastEnabled = enLB and Cfg("clearcastLifebloom", true)
     local lifebloomTankOnly = enLB and Cfg("lifebloomTankOnly", false)
@@ -337,9 +423,10 @@ local function Decide(unitList)
     local teamOn = {}
     for t = 1, 8 do teamOn[t] = Cfg("healTeam" .. t, true) end
     local function teamAllowed(unit)
-        if not UnitIsInMyRaid or not UnitIsInMyRaid(unit) then return true end   -- 小队/自己：不受队伍筛选
-        local n = tonumber(tostring(unit):match("raid(%d+)"))
-        if not n or not GetRaidRosterInfo then return true end
+        local n = tonumber(unit:match("^raid(%d+)$"))
+        -- 同一名团员也可能通过 player / partyN 出现，不能从别名绕过小队筛选。
+        if not n and UnitInRaid then n = UnitInRaid(unit) end
+        if type(n) ~= "number" or not GetRaidRosterInfo then return true end
         local sub = select(3, GetRaidRosterInfo(n))
         if not sub then return true end
         return teamOn[sub] ~= false
@@ -386,6 +473,7 @@ local function Decide(unitList)
     local tanks, meleeUnit = {}, ""
     local wgBestUnit, wgBestGap = "", 0
     local emergUnit, emergPct = "", 100
+    local nsUnit, nsPct, swiftUnit, swiftPct, barkUnit, barkPct = nil, 101, nil, 101, nil, 101
     -- HoT 铺设角色分桶：坦克 > 缺口最大者 > 近战 > 远程 > 自己（自己永远垫底）
     local hotTanks, hotMelee, hotRange, hotSelf = {}, {}, {}, ""
     local hotBestUnit, hotBestGap = "", 0   -- 缺口最大者（除自己），有人真掉血就越过角色顺序救急铺
@@ -420,30 +508,48 @@ local function Decide(unitList)
             hotBestUnit, hotBestGap = unit, wgap
         end
 
-        -- 危急百分比收集：血量低于急救线的最低百分比单位（在途抵扣后仍危急才算）
-        if info.hpMax > 0 then
-            local pct = (info.hpMax - gap) / info.hpMax * 100
+        -- 全队扫描完成前不提前返回。急救按在途治疗后的血量百分比，优先名单不放大缺口。
+        if info.hpMax > 0 and gap > 0 then
+            local missing = RescueGap(info)
+            local pct = (info.hpMax - missing) * 100 / info.hpMax
             if pct < emergPct then emergPct, emergUnit = pct, unit end
-        end
-
-        -- 急救位：迅捷治愈（要有回春或愈合在身）+ 树皮
-        if enSwift and swiftReady and gap >= cfgSwiftGap
-            and (HotOn(unit, S.Rejuv) or HotOn(unit, S.Regrowth)) then
-            return Seat(S.Swiftmend, unit)
-        end
-        if cfgBarkOn and barkReady and info.hpMax > 0 then
-            local pct = (info.hpMax - gap) / info.hpMax * 100
-            if pct <= cfgBarkPct then return Seat(S.Barkskin, unit) end
+            if pct < nsPct and pct <= nsLimit and missing > 0
+                and (nsMode == 1 or (nsMode == 2 and (tankUnits[unit] or isSelf)))
+                and HK.Healable(unit, S.HealTouch) then
+                nsUnit, nsPct = unit, pct
+            end
+            if enSwift and swiftReady and pct < swiftPct and missing >= cfgSwiftGap and missing > 0
+                and (HotOn(unit, S.Rejuv) or HotOn(unit, S.Regrowth)) then
+                swiftUnit, swiftPct = unit, pct
+            end
+            if cfgBarkOn and barkReady and pct < barkPct and pct <= cfgBarkPct and missing > 0 then
+                barkUnit, barkPct = unit, pct
+            end
         end
 
         -- 群抬候选收集
         if wgap >= cfgWGGap and wgap > wgBestGap then wgBestUnit, wgBestGap = unit, wgap end
     end
 
-    -- 危急急救：百分比跌破急救线时无视缺口阈值强刷直读（在途抵扣后仍危急，
-    -- 说明没人正在救他；移动中无法读条时交给下方瞬发位）
-    if enNourish and emergUnit ~= "" and emergPct < cfgEmergPct and not moving then
-        return Seat(DirectSpell(), emergUnit)
+    -- 已有自然迅捷时直接施放治疗之触，仍由玩家自行选择目标和施法。
+    if nsUnit and Available(S.HealTouch) then
+        if HK.HasAura("player", S.NS, false, false) then return Seat(S.HealTouch, nsUnit), S.HealTouch, nsUnit, true end
+        if Available(S.NS) then return nsSeats[nsUnit], S.NS, nsUnit end
+    end
+    local critical = emergUnit ~= "" and emergPct < cfgEmergPct
+    if swiftUnit and (not critical or swiftPct <= emergPct) and Available(S.Swiftmend) then
+        return Seat(S.Swiftmend, swiftUnit), S.Swiftmend, swiftUnit
+    end
+    if barkUnit and (not critical or barkPct <= emergPct) and Available(S.Barkskin) then
+        return Seat(S.Barkskin, barkUnit), S.Barkskin, barkUnit
+    end
+    if critical and enNourish and not moving and Available(DirectSpell()) then
+        return Seat(DirectSpell(), emergUnit), DirectSpell(), emergUnit
+    end
+    local mana = ManaAction()
+    if mana then return mana, S.Innervate end
+    if KnowsTreeForm() and not InTreeForm() and HK.SpellReady(S.TreeForm) then
+        return TREE_SEAT_ID
     end
 
     -- 血肉成灰特判：无脑刷（开启危险Debuff支持时）
@@ -562,7 +668,38 @@ local function Toggle(key, name, desc, order)
             if key == "thornsOnTank" or key == "lifebloomTankOnly" then return value == true end
             return value ~= false
         end,
-        set = function(_, v) LiuyueChrono:SetSpecConfig(key, v and true or false) end,
+        set = function(_, v)
+            LiuyueChrono:SetSpecConfig(key, v and true or false)
+            lastCalcTime, lastSeatID = 0, nil
+        end,
+    }
+end
+
+local function Strategy(key, name, desc, order, initial, values)
+    return {
+        type = "select", name = name, desc = desc, order = order, values = values,
+        get = function()
+            if key == "innervateTarget" and not Cfg("autoInnervate", false) then return 4 end
+            return Cfg(key, initial)
+        end,
+        set = function(_, v)
+            v = tonumber(v)
+            if not values[v] then return end
+            if key == "innervateTarget" then LiuyueChrono:SetSpecConfig("autoInnervate", v ~= 4) end
+            if v ~= 4 then LiuyueChrono:SetSpecConfig(key, v) end
+            lastCalcTime, lastSeatID = 0, nil
+        end,
+    }
+end
+
+local function Percent(key, name, order, initial, maxValue)
+    return {
+        type = "range", name = name, order = order, min = 5, max = maxValue, step = 5,
+        get = function() return Cfg(key, initial) end,
+        set = function(_, v)
+            LiuyueChrono:SetSpecConfig(key, math.min(maxValue, math.max(5, tonumber(v) or initial)))
+            lastCalcTime, lastSeatID = 0, nil
+        end,
     }
 end
 
@@ -577,13 +714,13 @@ local FOHL_OPTIONS = {
     enableWildGrowth  = Toggle("enableWildGrowth", "野性成长", "关闭后不用野性成长群抬", 47),
 
     rdFuncHdr    = { type = "header", name = "【保命 / 功能】", order = 50 },
-    autoInnervate     = Toggle("autoInnervate", "自动激活", "蓝量低于阈值时自动激活", 51),
-    innervateManaPct  = {
-        type = "range", name = "激活蓝量阈值(%)", order = 52,
-        min = 5, max = 60, step = 5,
-        get = function() return LiuyueChrono:GetSpecConfig("innervateManaPct") or 25 end,
-        set = function(_, v) LiuyueChrono:SetSpecConfig("innervateManaPct", v) end,
-    },
+    nsMode = Strategy("nsMode", "自然迅捷", "血量达到急救线时用自然迅捷和治疗之触，移动时也可用。独立于常规滋养设置。",
+        50.1, 1, { "全员", "坦克和自己", "禁用" }),
+    nsPercent = Percent("nsPercent", "自然迅捷血线(%)", 50.2, 40, 90),
+    innervateMode = Strategy("innervateTarget", "激活提示", "战斗中回蓝。自己优先时，自己不需要才考虑当前选中的队友。禁用后不提示。",
+        51, 1, { "仅自己", "自己优先", "仅选中队友", "禁用" }),
+    innervateManaPct = Percent("innervateManaPct", "自身激活蓝量(%)", 52, 30, 60),
+    innervateAllyPct = Percent("innervateAllyPct", "队友激活蓝量(%)", 52.1, 50, 90),
     autoRebirth       = Toggle("autoRebirth", "战斗中自动复生", "选中死亡队友时自动复生", 53),
     autoRebirthOOC    = Toggle("autoRebirthOOC", "脱战自动救人", "脱战后对死亡队友施放起死回生", 54),
     thornsOnTank      = Toggle("thornsOnTank", "荆棘术只给坦克", "开启后给缺少荆棘术的坦克补上，急救和直接治疗优先", 55),
@@ -755,7 +892,7 @@ LiuyueChrono:RegisterRotation("resto_druid", {
             },
             rdNote = {
                 type = "description",
-                name = "|cFF888888说明：治疗循环每0.5秒重算一次推荐（脱战同样参与，掉血就奶）；在途读条的目标会按预计治疗量抵扣缺口防止重复施法；生命之树天赋已学时决策首位推荐变树。|r",
+                name = "|cFF888888说明：急救先比较全队预计血量，优先自然迅捷配合治疗之触。激活仅在战斗中生效。常规治疗保持半秒刷新。|r",
                 order = 15, fontSize = "medium",
             },
         }
@@ -767,14 +904,39 @@ LiuyueChrono:RegisterRotation("resto_druid", {
         -- 脱战同样参与治疗决策（治疗与输出不同：脱战掉血也该奶，
         -- 全队满血时 Decide 自然回空转席；旧版返回 6603 会引导 /startattack 误切敌对目标）
 
-        -- 半秒缓存：扫描40个单位开销不小，GCD窗口内直接复用上次结果
+        if UnitIsDeadOrGhost("player") then
+            lastSeatID, lastCalcTime = nil, 0
+            return NOOP_ID
+        end
+        -- 普通治疗使用半秒缓存，避免每帧重扫全团。
         local GCD = CS:GetSpellCD(61304)
         if UnitCastingInfo("player") or UnitChannelInfo("player") then
             GCD = Util.GCDCover(GCD)
         end
         local now = GetTime()
-        if (now - lastCalcTime >= 0.5) and (GCD <= Util.CastWindow()) then
+        -- 急救和回蓝不在施法锁定期重复返回旧动作。迅捷触发后重新选人施放治疗之触。
+        local ready = GCD <= Util.CastWindow()
+        if quickCheck and not ready then
+            lastSeatID, lastCalcTime = nil, 0
+            return NOOP_ID
+        end
+        local refresh = (quickCheck or healthChanged) and 0.15 or 0.5
+        local stale = not lastSeatID or now - lastCalcTime >= refresh
+        if ready and quickCheck and not stale then
+            -- 缓存未到期时只复查当前急救对象或回蓝目标，避免每帧扫描全团。
+            if quickCheck == S.Innervate then
+                stale = ManaAction() ~= lastSeatID
+            else
+                stale = UnitHealth(urgentTarget) ~= urgentHealth or not HK.SpellReady(quickCheck)
+                    or (UnitGetIncomingHeals and (UnitGetIncomingHeals(urgentTarget) or 0) ~= urgentIncoming)
+                    or (quickCheck == S.NS and not HK.Healable(urgentTarget, S.HealTouch))
+                    or (quickCheck == S.NS and HK.HasAura("player", S.NS, false, false))
+                    or (swiftTouch and not HK.HasAura("player", S.NS, false, false))
+            end
+        end
+        if ready and stale then
             lastCalcTime = now
+            healthChanged = false
             -- 分组形态走 HK.GroupMode()：原先直接问 GetNumRaidMembers /
             -- GetNumPartyMembers，这两个 API 在 5.0.4 就被移除了，当前环境恒为 nil
             -- → 三段判定永远落到 else，单位池恒等于 { "player" }，25人本里
@@ -790,7 +952,9 @@ LiuyueChrono:RegisterRotation("resto_druid", {
             end
             -- 不治疗名单/停疗光环过滤（返回子集，席位口径不变）
             unitList = HK.FilterUnits(unitList)
-            lastSeatID = Decide(unitList)
+            lastSeatID, quickCheck, urgentTarget, swiftTouch = Decide(unitList)
+            urgentHealth = urgentTarget and UnitHealth(urgentTarget)
+            urgentIncoming = urgentTarget and UnitGetIncomingHeals and (UnitGetIncomingHeals(urgentTarget) or 0)
         end
         return lastSeatID or NOOP_ID
     end,

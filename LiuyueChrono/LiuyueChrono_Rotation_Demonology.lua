@@ -305,7 +305,9 @@ local function GetNextSpell()
     -- 以真实距离为准，原地变身和走进近战范围也能接光环。法阵仍手动。
     if autoMetaUtility and MetaBuffDur > 0 and Util.SceneBurstOK() then
         if isSFRange and AuraCD <= CastWindow and IsKnown(S.ImmolationAura)
-            and not APL:IsAOEIgnoredUnit("target") then return S.ImmolationAura end
+            and not APL:IsAOEIgnoredUnit("target")
+            and (MetaBuffDur<=16 or not LiuyueChrono.RaidMechanics
+                or not LiuyueChrono.RaidMechanics.PairHold(7,10,10)) then return S.ImmolationAura end
         if not isSFRange and not ChargeBlacklist[UnitName("target")]
             and ChargeCD <= CastWindow and IsFelChargeRange() then return S.FelCharge end
     end

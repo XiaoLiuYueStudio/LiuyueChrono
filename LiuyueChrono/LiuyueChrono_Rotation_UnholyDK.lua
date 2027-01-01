@@ -291,6 +291,9 @@ end
 
 -- 夜之魇接近起飞血线时短留天鬼和大军。停手、血量回跳均不无限延长等待。
 local function BeforeFlight(now)
+    if LiuyueChrono.RaidMechanics then
+        return LiuyueChrono.RaidMechanics.Hold(LiuyueChrono.Registry.ResolveActivePlan(),"夜之魇")
+    end
     local maximum = UnitHealthMax and UnitHealthMax("target") or 0
     if maximum <= 0 then return false end
     local hp = 100 * (UnitHealth("target") or 0) / maximum
@@ -445,7 +448,7 @@ local function GetNextSpell()
     -- 双目标时只传播双病；血沸及双手邪的地板仍按用户设定的群攻阈值。
     local spread = inAOE or (rule and aoeCount >= 2 and not single and canSplash)
     local finish = rule and Util.TargetDeadTime and (Util.TargetDeadTime() or 999) <= 10
-    local lift = enc == 662 and targetName == rule.boss and not finish and BeforeFlight(now)
+    local lift = enc == 662 and targetName == rule.boss and not finish and LiuyueChrono:GetSpecConfig("raidFlight")~=false and BeforeFlight(now)
     local coilName = Util.SpellName(ID.DeathCoil) or "凋零缠绕"
     local coilRange = IsSpellInRange and IsSpellInRange(coilName, "target")
     local coilReady = RunicPower >= 40 and cd(ID.DeathCoil) <= CastWindow

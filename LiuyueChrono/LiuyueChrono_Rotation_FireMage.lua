@@ -396,7 +396,7 @@ local function GetNextSpell()
     -- 参考 S = isTrinketProc()：饰品触发中。我们用剩余时间，>0 或 -1 都算触发
     local trinketProc = GetTrinketProcRemain()
     local trinketProcing = (trinketProc > 0 or trinketProc == -1)
-    local hasWudi = HasWudiDebuff()                         -- 参考 X
+    local hasWudi = not LiuyueChrono.MageMechanics and HasWudiDebuff()                         -- 参考 X
     -- 场景门控（基尔加丹起始小怪期等）：API 缺失时按放行处理
     local sceneOK = (not Util.SceneBurstOK) or Util.SceneBurstOK()
 
@@ -480,7 +480,8 @@ local function GetNextSpell()
     end
 
     local now = GetTime()
-    local canBurst = inCombat and cfgBurst and isBossUnit and targetHP > 0 and sceneOK
+    local mageHold = LiuyueChrono.MageMechanics and LiuyueChrono.MageMechanics.hold
+    local canBurst = not mageHold and inCombat and cfgBurst and isBossUnit and targetHP > 0 and sceneOK
         and not UnitChannelInfo("player") and UnitCanAttack("player","target") and not UnitIsDead("target")
     local burning = combustionBuff > 0 or (combustionAt ~= nil and now-combustionAt < 4)
     local onEdge = castingRemain <= CastWindow
@@ -590,7 +591,12 @@ local function GetNextSpell()
     --    脱战时推它会**把 Boss 引起来**。参考无此门控，属安全加固。
     -- ============================================================
     if cfgSteal and inCombat and hasFocus and focusFever ~= 0
-        and spellstealCD <= CastWindow and focusStealInRange then
+        and spellstealCD <= CastWindow and focusStealInRange and onEdge
+        and not UnitChannelInfo("player") and UnitAffectingCombat("focus")
+        and UnitCanAttack("player","focus") and not UnitIsDeadOrGhost("focus")
+        and LiuyueChrono.RotationSkills.Learned("法术吸取",S.Spellsteal)
+        and (not IsUsableSpell or IsUsableSpell(S.Spellsteal))
+        and offer(S.FocusStealMacro,now,castingRemain) then
         return S.FocusStealMacro
     end
 
@@ -644,7 +650,7 @@ local function GetNextSpell()
     -- 战斗中：药水（PM 状态机，窗口锚定燃烧；参数名沿用 PM 通用接口，
     -- ShadowDance* 语义映射为燃烧）
     -- ============================================================
-    if PM then
+    if not mageHold and PM then
         local combatPotion = PM:CheckCombatPotion({
             potionType = LiuyueChrono:GetConfig("combatPotion"),
             inBossFight = isBoss,

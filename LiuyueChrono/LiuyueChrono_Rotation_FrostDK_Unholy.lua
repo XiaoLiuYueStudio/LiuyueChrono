@@ -22,15 +22,6 @@ local function beforeEmpower(s)
         and s.RunicPower<=s.RunePowerMax-35 then return ID.Pestilence end
 end
 
-local function burst(s)
-    local action = Core.LastDragon(s) or Core.Potion(s)
-    if action then return action end
-    Core.CheckDragonProc(s)
-    return Core.Equipment(s)
-        or Core.WallDragon(s)
-        or Core.Opener(s)
-end
-
 local function wallObliterate(s)
     if s.useAOE or s.finish or s.pack.unsafe or Core.InSequence() or not s.burstOK
         or not s.inMeleeRange or not s.hasPoFBuff or s.minDisease<=10.5 or Core.PestMissed()
@@ -74,7 +65,7 @@ function Unholy.Priority(s)
     local action = Core.FinishWall(s)
         or Core.RescueDisease(s)
         or beforeEmpower(s)
-        or burst(s)
+        or Core.Burst(s)
         or Core.Resume(s)
         or Core.Finish(s)
         or Core.MissingDisease(s)

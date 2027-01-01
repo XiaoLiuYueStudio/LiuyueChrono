@@ -255,8 +255,7 @@ local lastBombRecommendAt = 0   -- 炸弹推荐防卡死闩锁：推荐后2秒�
 local dftdCastThisWall = false  -- 本面铜墙墙内死从天降已出手（CLEU 置位，铜墙成功/进战重置）
 local pofReadySince = 0         -- 铜墙就绪却一直没开墙的起始时间（>10秒对齐丢失兜底强开）
 local combatArmyPending = 0     -- 战中自动大军链：0=无 1=待切绿脸 2=待放大军 3=待切红脸
-local burstItemClosed, burstItemRecAt = {}, {}  -- 爆发品证据窗：已关闭/首次推荐时间（按席位ID）
-local burstItemWindowStart = 0  -- 爆发品机会窗起点（20秒总窗）
+local wallGloveAt, finishGloveAt, racialAt
 
 -- ============================================================
 -- 白霜识别保留名称兜底，每轮推荐最多扫一次。
@@ -343,7 +342,7 @@ end
 -- 未前置声明的 local 会静默变全局查找，运行时为 nil（08-28 APL错误 line310 根因）
 local SigilDanceEnabled
 local RebuildSigilDanceMacros
-local RebuildBurstMacros   -- 爆发宏按手套/药水/炸弹开关动态构建；定义在席位表后，前置声明防变全局
+local RebuildBurstMacros   -- 爆发宏按种族和炸弹开关动态构建
 local sigilMacrosReady
 local SIGIL_SLOT, SIGIL_START_ITEM_ID, SIGIL_SWAP_BACK_ID
 local SigilSlotCDReady   -- 圣物槽换装CD就绪判定；定义在 RunOpener 之后，起手魔印舞块要调用，前置声明防变全局
@@ -540,15 +539,30 @@ local function RefreshBuildState()
     end
 end
 
--- 仅后续单目标的墙起始短等力量触发。其间仍可输出，并保留冰龙的符能。
-function FN.WaitForProc(now,remain,pofRemain)
+-- 只在后续单体铜墙的头几个按键检查。读实际装备对应的光环，不把主动饰品冷却当作触发。
+function FN.WaitForProc(s)
+    local elapsed = s.now - LastUnbreakArmorTime + s.GCD
     if not talents.dragonAt or LastUnbreakArmorTime<=talents.dragonAt
-        or now-LastUnbreakArmorTime>=1.5 or pofRemain<=12 or remain<=8
-        or (remain<9999 and remain%60<2) then return false end
-    return (CS:GetBuff("player",ID.UnholyStrength,"HELPFUL") or 0)==0
-        and (CS:GetBuff("player",67383,"HELPFUL") or 0)==0
-        and (CS:GetBuff("player",67703,"HELPFUL") or 0)==0
-        and (CS:GetBuff("player",67708,"HELPFUL") or 0)==0
+        or elapsed>=3 or s.wallLeft<=17 or s.remain<=8
+        or (s.remain<9999 and s.remain%60<3) then return false end
+    if (CS:GetBuff("player",ID.UnholyStrength,"HELPFUL") or 0)~=0
+        or (CS:GetBuff("player",67383,"HELPFUL") or 0)~=0
+        or (CS:GetBuff("player",67703,"HELPFUL") or 0)~=0
+        or (CS:GetBuff("player",67708,"HELPFUL") or 0)~=0 then return false end
+    -- 社区版没有外部饰品库。只为已核对装备的触发留出额外等待，其他配装按基础时限放行。
+    local passive=false
+    for slot=13,14 do
+        local id=GetInventoryItemID("player",slot)
+        if id==46038 then
+            passive=true
+            if (CS:GetBuff("player",65024,"HELPFUL") or 0)~=0 then return false end
+        elseif id==47464 or id==47131 then
+            passive=true
+            if (CS:GetBuff("player",67772,"HELPFUL") or 0)~=0
+                or (CS:GetBuff("player",67773,"HELPFUL") or 0)~=0 then return false end
+        end
+    end
+    return passive or elapsed<1.5
 end
 
 -- 活力分流只在两个血槽均未就绪，或一死一空时补一枚。等待实际符文变化再使用。
@@ -677,38 +691,12 @@ function FN.SlotHasUsableEffect(slot)
     return false
 end
 function FN.InventoryActionReady(slot)
-    return FN.SlotHasUsableEffect(slot) and InventoryCooldownReady(slot)
+    return InventoryCooldownReady(slot) and FN.SlotHasUsableEffect(slot)
 end
 
--- 爆发品证据窗（ShouldRecommendBurstItem，槽位版无消耗品计数证据）：
--- 铜墙窗内手套/饰品13/饰品14 各自独立机会窗——首次就绪即推；共享CD让路不关窗；
--- 推过2.5秒没进CD视为没按到关窗；20秒总窗内未就绪关窗。防每帧顶掉填充冰打。
-local function ResetBurstItemWindow(startWindow)
-    burstItemClosed, burstItemRecAt = {}, {}
-    burstItemWindowStart = startWindow and GetTime() or 0
-end
-function FN.ShouldRecommendBurstItem(id, eligible, ready)
-    if burstItemClosed[id] then return false end
-    if not eligible then
-        burstItemClosed[id], burstItemRecAt[id] = true, nil
-        return false
-    end
-    local now = GetTime()
-    if burstItemWindowStart == 0 then burstItemWindowStart = now end
-    local at = burstItemRecAt[id]
-    if at then
-        if now - at >= 2.5 then
-            burstItemClosed[id], burstItemRecAt[id] = true, nil
-            return false
-        end
-        return ready
-    end
-    if not ready then
-        if now - burstItemWindowStart >= 20 then burstItemClosed[id] = true end
-        return false
-    end
-    burstItemRecAt[id] = now
-    return true
+-- 开墙和收尾分别计时。上一轮手套用过，不影响长战斗收尾时再用一次。
+local function ResetBurstItemWindow()
+    wallGloveAt, finishGloveAt, racialAt = nil,nil,nil
 end
 
 -- 传染签名状态机：波次=目标+姓名板 GUID 排序拼接；
@@ -941,7 +929,7 @@ Manager:SetScript("OnEvent", function(_, evt)
                     LastUnbreakArmorTime = GetTime()
                     dftdCastThisWall = false
                     pofReadySince = 0
-                    ResetBurstItemWindow(true)
+                    ResetBurstItemWindow()
                 end
                 if sID == ID.BloodTap then LastBloodTapTime = GetTime() end
                 -- 死从天降成功：本墙已出手闩锁（dftdCastThisWall）
@@ -1235,8 +1223,8 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     local pestIntervalOK = lastPestilenceCast==0 or (now - lastPestilenceCast) >= 2.5
 
     -- 铜墙 buff 剩余与 CD
-    local hasPoFBuff = (CS:GetBuff("player", ID.UnbreakArmor, "HELPFUL|PLAYER") or 0) > 0
     local pofRemain = math.max(0, Util.Remain(CS:GetBuff("player", ID.UnbreakArmor, "HELPFUL|PLAYER"), 0))
+    local hasPoFBuff = pofRemain>0
     local KillingMachineDur = math.max(0, Util.Remain(CS:GetBuff("player", ID.KillingMachine, "HELPFUL|PLAYER"), 10) - GCD)
     local RunePowerMax = UnitPowerMax("player", 6) or 130
 
@@ -1270,10 +1258,13 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     -- DFTD 墙内攒能桥门：墙内+本墙未放+DFTD就绪+符能<40（autoDFTD 关时不攒能，符能照常泄放）
     -- 起手、铜墙和收尾共用资格。每面铜墙只打一次，上一面已结束不妨碍最后一次。
     local dragonEligible = autoDFTD and burstOK and inMeleeRange and not (hasPoFBuff and dftdCastThisWall)
-    local dftdNeedsRecovery=dragonEligible and hasPoFBuff
-        and FrostWyrmCD<=CastWindow and RunicPower<40 and not sceneHoldDFTD
-    local reserve=dragonEligible and not sceneHoldDFTD and dftdReady<=2
-        and ((hasPoFBuff and not dftdCastThisWall) or (autoUnbreakArmor and pofReady<=3) or finish)
+    -- 以本次公共冷却结束为准。龙喷能赶上这轮铜墙才提前五秒留能。
+    local wallLeft = pofRemain-GCD
+    local pending=dragonEligible and not sceneHoldDFTD and hasPoFBuff
+        and FrostWyrmCD<=5 and FrostWyrmCD<wallLeft
+    local dftdNeedsRecovery=pending and RunicPower<40 and (FrostWyrmCD<=CastWindow or wallLeft<=10)
+    local reserve=pending or (dragonEligible and not sceneHoldDFTD and dftdReady<=2
+        and ((autoUnbreakArmor and pofReady<=3) or finish))
     local permission=not reserve or RunicPower>=fsCost+40
     local waveSig=pack.sig
     if pestPending and pestAttemptSig ~= waveSig then
@@ -1402,10 +1393,15 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     s.opener = steps
     s.erwAt = learned.erwAt
     s.dragonReady = dragonEligible and FrostWyrmCD<=CastWindow and RunicPower>=40
+    s.wallLeft, s.protectDragon = wallLeft, pending and wallLeft<=5
     s.now, s.enc, s.p7, s.pack, s.waveSig = now, enc, p7, pack, waveSig
     s.useAOE, s.dense, s.AOECount, s.isTwin = useAOE, dense, AOECount, isTwin
     s.inBossFight, s.isCurrentTargetBoss, s.inMeleeRange, s.burstOK = inBossFight, isCurrentTargetBoss, inMeleeRange, burstOK
     s.sceneHoldDFTD, s.sceneHoldKM, s.sceneHoldHB = sceneHoldDFTD, sceneHoldKM, sceneHoldHB
+    -- 先按铜墙保留符能，再短等人马或星界光芒。最后五秒完全归还铜墙的龙喷优先级。
+    local raid=LiuyueChrono.RaidMechanics
+    if raid and s.dragonReady and hasPoFBuff and wallLeft>5 and not finish and not pack.unsafe
+        and s.AOECount<2 and raid.PairHold(8,9,10) then s.sceneHoldDFTD=true end
     s.finish, s.estimate, s.aux, s.remain = finish, estimate, aux, remain
     s.GCD, s.CastWindow = GCD, CastWindow
     s.RunicPower, s.RunePowerMax, s.fsCost, s.dumpRP, s.permission = RunicPower, RunePowerMax, fsCost, BINGDA, permission
@@ -1476,10 +1472,12 @@ function Core.RescueDisease(s)
     end
 end
 
+-- 打断和保命已由 Prepare 处理。最后三秒排在续病、装备、起手序列之前。
 function Core.LastDragon(s)
-    if s.dragonReady and s.hasPoFBuff and not s.sceneHoldDFTD and (s.finish or s.pofRemain<1.5) then
-        return ID.FrostWyrm
-    end
+    if not s.hasPoFBuff or s.sceneHoldDFTD or not s.dragonEligible then return end
+    if s.dragonReady and (s.finish or s.wallLeft<=3) then return ID.FrostWyrm end
+    -- 龙喷即将转好，再占一个公共冷却就会错过本轮。保留最后一次出手机会。
+    if s.protectDragon and s.wallLeft<=1.5 and s.RunicPower>=40 then return ID.StartAttack end
 end
 
 function Core.Potion(s)
@@ -1499,9 +1497,31 @@ end
 function Core.CheckDragonProc(s)
     if s.dragonReady and s.hasPoFBuff and not s.sceneHoldDFTD and not s.finish and not openerActive
         and s.AOECount==1 and not s.pack.unsafe and s.minDisease>4 and (s.obNow or (s.permission and s.FrostStrikeCD<=s.CastWindow))
-        and FN.WaitForProc(s.now,s.remain,s.pofRemain) then
+        and FN.WaitForProc(s) then
         s.sceneHoldDFTD=true
     end
+end
+
+-- 只按实际生效的铜墙给出手套。分流或增效成功、铜墙 CD 转好均不能代替光环。
+function Core.Gloves(s)
+    if not s.burstOK or not s.inMeleeRange or not s.isCurrentTargetBoss then return end
+    if not s.hasPoFBuff then
+        local remaining = s.estimate and s.estimate>0 and s.estimate or 15
+        if not s.finish or s.pofReady<=remaining then return end
+    end
+    local at = s.hasPoFBuff and wallGloveAt or finishGloveAt
+    if at then
+        -- 每次只提示半秒。错过首按时两秒后补一次，不能挤掉已就绪的龙喷。
+        local age = s.now-at
+        if age>=0.5 and (age<2 or age>=2.5 or s.dragonReady) then return end
+    end
+    if not LiuyueChrono:IsGlovesEnabled() or not FN.InventoryActionReady(10) then return end
+    local plan=LiuyueChrono.CDPlan
+    if cfg("glovesNoBloodlust") and plan and plan:InBloodlust() then return end
+    if not at then
+        if s.hasPoFBuff then wallGloveAt=s.now else finishGloveAt=s.now end
+    end
+    return ID.Gloves
 end
 
 function Core.Equipment(s)
@@ -1509,6 +1529,31 @@ function Core.Equipment(s)
         local item=s.aux:CheckEquipment("frost_dk",s.hasPoFBuff,s.finish,s.estimate)
         if item then return item end
     end
+end
+
+function Core.Burst(s)
+    -- 双病已在流派内抢救。墙内六秒后不再为装备延误冰龙，后半程缺能先产能。
+    if s.hasPoFBuff and s.wallLeft<=14 and s.dragonReady and not s.sceneHoldDFTD then return ID.FrostWyrm end
+    if s.dftdNeedsRecovery and s.wallLeft<=10 then
+        -- 补病本身也能产能。尚有余裕时先补缺失的病，不能补时继续找湮没或号角。
+        if s.wallLeft>3 and s.minDisease<=0 then
+            local disease=Core.MissingDisease(s)
+            if disease==ID.IcyTouch or disease==ID.PlagueStrike then return disease end
+        end
+        local generator=Core.Dragon(s)
+        if generator then return generator end
+    end
+    if not s.protectDragon then
+        local action=Core.Gloves(s) or Core.Potion(s)
+        if action then return action end
+        if s.useBombs and s.burstOK and s.isCurrentTargetBoss and s.inMeleeRange and not s.pack.unsafe
+            and s.aux and s.aux.CheckBombs then
+            action=s.aux:CheckBombs()
+            if action then return action end
+        end
+    end
+    Core.CheckDragonProc(s)
+    return (not s.protectDragon and Core.Equipment(s)) or Core.WallDragon(s) or Core.Opener(s)
 end
 
 function Core.WallDragon(s)
@@ -1721,10 +1766,12 @@ function Core.StartPestWall(s)
 end
 
 function Core.WallItems(s)
-    if s.burstOK and s.hasPoFBuff then
-        if cachedRacial and LiuyueChrono:GetConfig("auxRacial")~=false and Util.CD(cachedRacial.id,s.GCD)<=s.CastWindow
-            and FN.ShouldRecommendBurstItem(ID.RacialBurst,true,true) then return ID.RacialBurst end
-        if LiuyueChrono:IsGlovesEnabled() and FN.ShouldRecommendBurstItem(ID.Gloves, FN.SlotHasUsableEffect(10), FN.InventoryActionReady(10)) then return ID.Gloves end
+    if s.burstOK and s.hasPoFBuff and not s.protectDragon then
+        if cachedRacial and (not racialAt or s.now-racialAt<2.5)
+            and LiuyueChrono:GetConfig("auxRacial")~=false and Util.CD(cachedRacial.id,s.GCD)<=s.CastWindow then
+            racialAt=racialAt or s.now
+            return ID.RacialBurst
+        end
     end
 end
 
@@ -1885,7 +1932,8 @@ function Core.Fallback(s)
     -- 工程炸弹（保留附加，useBombs 开关）：近战内+背包有炸弹且物品CD就绪 → 丢炸弹（先萨隆邪铁41119后通用热力42641）。
     -- 防卡死闩锁（09-04）：推荐后2秒内不重推——宏没真把炸弹丢出时防每帧顶掉后排填充冰打(实测卡红色"?"宏+符能满130根因)
     -- 场景门控：XT-002心脏出来前憋住炸弹(SceneBurstOK,与亡者复生burstOK同源)，心脏本体才放行；非场景压制期照常丢
-    if s.useBombs and s.inMeleeRange and Util.SceneBurstOK() and (s.now - lastBombRecommendAt) > 2 then
+    if s.useBombs and s.burstOK and s.isCurrentTargetBoss and s.inMeleeRange and not s.pack.unsafe
+        and not s.protectDragon and not (s.aux and s.aux.CheckBombs) and (s.now - lastBombRecommendAt) > 2 then
         if (GetItemCount(41119) or 0) > 0 and (CS:GetBagItemCD(41119) or 999) <= 0 then
             lastBombRecommendAt = s.now
             return ID.Bomb
@@ -1910,7 +1958,7 @@ function Core.Evaluate(policy)
     local build, fsCost, learned = FN.Profile(plan)
     if not policy then policy = build=="unholy" and Core.Unholy or Core.Blood end
     local s = policy.state
-    return Prepare(s, policy, plan, build, fsCost, learned) or policy.Priority(s)
+    return Prepare(s, policy, plan, build, fsCost, learned) or Core.LastDragon(s) or policy.Priority(s)
 end
 
 local function GetNextSpell()
@@ -1936,9 +1984,9 @@ local FROST_DK_ACTIONS = {
     {50842, "spell", "传染"},
     {51411, "spell", "凛风冲击"},
     -- 铜墙铁壁提到种族行之前（09-20）：核心 /cast 必须先于任何可能吃 GCD 的种族行，否则铜墙静默失败自我复现。
-    {51271, "macro", "/cqs\n/cast 铜墙铁壁\n" .. BURST_RACIAL_LINES .. "\n/use 10\n/cast 黑锋冰寒"},
+    {51271, "macro", "/cqs\n/cast 铜墙铁壁\n" .. BURST_RACIAL_LINES .. "\n/cast 黑锋冰寒"},
     -- 起手爆发宏（用户定稿）：活力分流+铜墙同开，四种族特长补齐，双炸弹先热力后萨隆邪铁（分流不占GCD，宏内先行）
-    {-7103, "macro", "/cast 活力分流\n/cast 铜墙铁壁\n/use 10\n" .. BURST_RACIAL_LINES .. "\n/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹"},
+    {-7103, "macro", "/cast 活力分流\n/cast 铜墙铁壁\n" .. BURST_RACIAL_LINES .. "\n/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹"},
     {45529, "spell", "活力分流"},
     {-7104, "macro", "/cancelaura 活力分流"},
     {-7105, "macro", "/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹"},
@@ -1952,8 +2000,8 @@ local FROST_DK_ACTIONS = {
     -- 增效宏双版本：学了黑锋冰寒附带同放（用户定稿宏；未学用纯增效宏，避免尾行静默失败报错）
     -- 符文武器增效提到种族行之前（09-20，同铜墙宏根因）：核心 /cast 先于种族行，防被 GCD 吃掉静默失败。
     {47568, "macro", HAS_BLACKBLADE
-        and ("/cast 符文武器增效\n/use 10\n" .. BURST_RACIAL_LINES .. "\n/startattack\n/cast 黑锋冰寒")
-        or  ("/cast 符文武器增效\n/use 10\n" .. BURST_RACIAL_LINES .. "\n/startattack")},
+        and ("/cast 符文武器增效\n" .. BURST_RACIAL_LINES .. "\n/startattack\n/cast 黑锋冰寒")
+        or  ("/cast 符文武器增效\n" .. BURST_RACIAL_LINES .. "\n/startattack")},
     {46584, "spell", "亡者复生"},
     {48266, "spell", "鲜血灵气"},
     {47528, "spell", "心灵冰冻"},
@@ -2001,10 +2049,9 @@ RebuildSigilDanceMacros = function()
 end
 RebuildSigilDanceMacros()
 
--- 爆发宏按开关动态构建：工程手套(/use 10)/工程炸弹各自独立开关；
+-- 手套仅由独立席位 -7107 使用，避免铜墙未成功时提前进入冷却。
 -- 安全侧 ActionList 是注入快照，本函数只改非安全侧条目，脱战由调用方触发 ReinjectActions 重注入生效。
 RebuildBurstMacros = function()
-    local glove  = LiuyueChrono:IsGlovesEnabled() and "\n/use 10" or ""
     local bombs  = LiuyueChrono:IsBombsEnabled()
         and "\n/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹" or ""
     -- 铜墙铁壁开关在推荐前判断。
@@ -2013,9 +2060,9 @@ RebuildBurstMacros = function()
     -- 但只要种族行有任一占 GCD，其后 /cast 全部静默失败；推荐器下一帧仍推同席位→失败自我复现。
     local rb = LiuyueChrono:GetConfig("auxRacial")~=false and GetRacialBurst()
     local raceLine=rb and ("/cast "..rb.name.."(种族特长)") or ""
-    local pofText   = "/cqs\n" .. unbreak .. raceLine .. glove .. (HAS_BLACKBLADE and "\n/cast 黑锋冰寒" or "")
-    local burstText = "/cast 活力分流\n" .. unbreak .. glove .. "\n" .. raceLine .. bombs
-    local erwText   = "/cast 符文武器增效" .. glove .. "\n" .. raceLine .. "\n/startattack"
+    local pofText   = "/cqs\n" .. unbreak .. raceLine .. (HAS_BLACKBLADE and "\n/cast 黑锋冰寒" or "")
+    local burstText = "/cast 活力分流\n" .. unbreak .. raceLine .. bombs
+    local erwText   = "/cast 符文武器增效\n" .. raceLine .. "\n/startattack"
         .. (HAS_BLACKBLADE and "\n/cast 黑锋冰寒" or "")
     for _, action in ipairs(FN.ActiveActionEntries()) do
         if action[1] == ID.UnbreakArmor then action[3] = pofText
@@ -2101,7 +2148,7 @@ LiuyueChrono:RegisterRotation("frost_dk", {
             autoDFTD = {
                 type = "toggle",
                 name = "自动死从天降",
-                desc = "勾选＝墙内/临死窗口自动推荐死从天降（含起手式、临死铜墙+冰龙倾泻、墙内攒能桥）；取消勾选＝插件不再推荐冰龙，死从天降由你自己手动施放（铜墙铁壁照常自动，需「自动爆发」开启）",
+                desc = "铜墙期间优先配合十字军和饰品，提前留 40 符能。最后 3 秒满足施放条件时优先推荐死从天降。关闭后由你手动施放，不影响铜墙。",
                 order = 2.2,
                 get = function() return LiuyueChrono:GetSpecConfig("autoDFTD") ~= false end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("autoDFTD", v) end,
@@ -2141,7 +2188,7 @@ LiuyueChrono:RegisterRotation("frost_dk", {
             useGloves = {
                 type = "toggle",
                 name = "工程手套",
-                desc = "爆发宏（铜墙/起手完整爆发/增效）附带工程手套 /use 10；独立开关，切换后即时重建宏生效",
+                desc = "铜墙铁壁生效后推荐工程手套，手动开墙也可配合。首领临死且等不到下次铜墙时提前使用。",
                 order = 2.8,
                 get = function() return LiuyueChrono:GetSpecConfig("useGloves") ~= false end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useGloves", v) ApplyBurstMacroChange() end,

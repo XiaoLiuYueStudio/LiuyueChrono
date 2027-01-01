@@ -1,6 +1,6 @@
 {
   "id": "chrono-studio",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "title": "小六月 · 扩展工坊",
   "description": "从职业和触发条件生成时光服提示扩展，离线预览、下载并参与社区贡献。",
   "entry": "index.html",

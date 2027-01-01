@@ -335,7 +335,7 @@ local function GetNextSpell()
         end
     end
 
-    if bz<=win and Util.HasFear() and IsSpellKnown(S.BerserkerRage) then return S.BerserkerRage end
+    if bz<=win and LiuyueChrono:GetSpecConfig("raidFear")~=false and Util.HasFear() and IsSpellKnown(S.BerserkerRage) then return S.BerserkerRage end
     -- 临时缺怒时先补怒。已有核心技所需怒气时，不让血性狂暴挡住第一刀。
     if br<=win and rage<(intoCleaveMode and RAGE.Whirlwind or RAGE.Bloodthirst)
         and IsSpellKnown(S.Bloodrage) then return S.Bloodrage end
@@ -451,7 +451,7 @@ local function GetNextSpell()
             -- 就绪的近身多目标旋风仍先出手。
             if enc==653 or enc==649 then
                 useNow=pack or waited>=5
-            elseif enc==652 then
+            elseif enc==652 and LiuyueChrono:GetSpecConfig("raidPair")~=false then
                 useNow=pack or waited>=10
             end
             if opening or (pack and ww<=win and rage>=RAGE.Whirlwind) then useNow=false end

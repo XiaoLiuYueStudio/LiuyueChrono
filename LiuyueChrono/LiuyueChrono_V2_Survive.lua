@@ -185,7 +185,7 @@ end
 -- OT 停手：抢到仇恨就停输出（DPS 保命最通用的一招，全职业共用）。
 --   none   = 不处理（默认，行为不变）
 --   target = 我对当前目标 OT 时停手
---   any    = 同 target（预留：任一无坦克保护的目标咬我）
+--   any    = 猎人、法师额外检查周围交战敌人，其余沿用 target
 -- 坦克专精请保持 none，否则会被自己的仇恨判定卡死。
 
 -- ============================================================
@@ -224,6 +224,9 @@ function Survive:ShouldIdleForOT()
     local mode = sv.otMode or "none"
     if mode ~= "target" and mode ~= "any" then return false end
     if not UnitAffectingCombat("player") then return false end
+    local H=LiuyueChrono.Hunter
+    if H and H.Threat and select(2,UnitClass("player"))=="HUNTER"
+        and not (LiuyueChrono.WAHost and LiuyueChrono.WAHost:IsWA()) then return H.Threat(mode) end
     return self:IsOT()
 end
 

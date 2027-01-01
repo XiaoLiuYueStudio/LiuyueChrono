@@ -71,8 +71,29 @@ end
 local function describe(plan, action)
     if not action then return "等待" end
     if labels[action] then return labels[action] end
-    if items[action] then return equipment(items[action]) end
     local rotation = L.Rotations[plan]
+    if rotation and rotation.GroupActions and type(action)=="number" and action<=-9101 and action>=-9144 then
+        local i=-9100-action
+        local unit=i<=40 and "raid"..i or "party"..(i-40)
+        return "误导 · "..(UnitName(unit) or unit),GetSpellTexture(34477)
+    end
+    if rotation and ((L.MageMechanics and L.MageMechanics.IsAction(action))
+        or (L.RaidMechanics and L.RaidMechanics.Protected(action))) then
+        for _,a in ipairs(rotation.ActionEntries) do
+            if a[1]==action and a.hint then return a.hint,a[4] end
+        end
+    end
+    -- 治疗动作编号也可能是 13 / 14，先按治疗方案识别，避免误报饰品。
+    if rotation and rotation.meta and rotation.meta.healer then
+        local a = rotation.ActionEntries and rotation.ActionEntries[action]
+        if a and a[1] == action then
+            if a[3] == "/stopmacro" then return "等待" end
+            if a.hint then
+                local who = UnitIsUnit(a.unit,"player") and "自己" or UnitName(a.unit)
+                return a.hint.." · "..(who or "当前目标"), a[4]
+            end
+        end
+    elseif items[action] then return equipment(items[action]) end
     local qualifier
     for _,a in ipairs(rotation and rotation.ActionEntries or {}) do
         if a[1] == action and type(a[3]) == "string" then
@@ -114,6 +135,110 @@ end
 
 local window, hud, icon, skill, note, body, planButton, modeButton, enabledButton, pageButton
 local page, elapsed, lastProblem = 0, 0
+local rescuePanel
+local function buildRescuePanel(rot)
+    local panel = CreateFrame("Frame",nil,window)
+    panel:SetPoint("BOTTOMLEFT",18,18)
+    panel:SetSize(484,60)
+    local opts = rot.GetOptions()
+    local function control(key,caption,x,y,width)
+        local o = opts[key]
+        local button = AzeUI:Button(panel,"","normal",width,26)
+        button:SetPoint("TOPLEFT",x,y)
+        button:RegisterForClicks("LeftButtonUp","RightButtonUp")
+        local function update()
+            local value = o.get()
+            button:SetText(caption.." · "..(o.values and o.values[value] or value.."%"))
+        end
+        button:SetScript("OnClick",function(_,which)
+            if L.Registry.ResolveActivePlan() ~= "resto_druid" then return end
+            local delta = which == "RightButton" and -1 or 1
+            local lo, hi = o.min or 1, o.max or #o.values
+            local value = o.get() + delta * (o.step or 1)
+            o.set(nil,value > hi and lo or value < lo and hi or value)
+            update()
+        end)
+        update()
+    end
+    control("nsMode","自然迅捷",0,0,202)
+    control("nsPercent","血线",210,0,133)
+    control("innervateMode","激活",0,-34,202)
+    control("innervateManaPct","自身蓝量",210,-34,133)
+    control("innervateAllyPct","队友蓝量",351,-34,133)
+    return panel
+end
+local raidPanel
+local function buildRaidPanel()
+    local panel = CreateFrame("Frame",nil,window)
+    panel:SetPoint("BOTTOMLEFT",18,14)
+    panel:SetSize(484,130)
+    local buttons,entries,active,group={},{},nil,1
+    local function draw()
+        local pages=math.ceil(#entries/6)
+        for i,b in ipairs(buttons) do
+            local o=entries[(group-1)*6+i]
+            b:SetShown(o~=nil)
+            if o then
+                local v=o.get()
+                b:SetText(o.name.." · "..(o.values and o.values[v] or (v and "开" or "关")))
+            end
+        end
+        panel.nextPage:SetText("首领机制与保命    "..group.." / "..pages.."    ›")
+    end
+    for i=1,6 do
+        local b=AzeUI:Button(panel,"","normal",238,26)
+        b:SetPoint("TOPLEFT",((i-1)%2)*246,-math.floor((i-1)/2)*33)
+        b:RegisterForClicks("LeftButtonUp","RightButtonUp")
+        b:SetScript("OnClick",function(_,which)
+            if L.Registry.ResolveActivePlan()~=active then return end
+            local o=entries[(group-1)*6+i]
+            if not o then return end
+            if o.values then
+                o.set(nil,(o.get()-1+(which=="RightButton" and -1 or 1))%#o.values+1)
+            else o.set(nil,not o.get()) end
+            draw()
+        end)
+        buttons[i]=b
+    end
+    panel.nextPage=AzeUI:Button(panel,"","normal",484,26)
+    panel.nextPage:SetPoint("TOPLEFT",0,-99)
+    panel.nextPage:RegisterForClicks("LeftButtonUp","RightButtonUp")
+    panel.nextPage:SetScript("OnClick",function(_,which)
+        group=(group-1+(which=="RightButton" and -1 or 1))%math.ceil(#entries/6)+1
+        draw()
+    end)
+    function panel:Load(plan,rot)
+        if active==plan then return end
+        active,group,entries=plan,1,{}
+        local opts=rot.GetOptions()
+        for _,row in ipairs(rot.mageSettings or {}) do entries[#entries+1]=opts[row[1]] end
+        for _,row in ipairs(rot.raidSettings or {}) do entries[#entries+1]=opts[row[1]] end
+        if rot.meta.class=="MAGE" or rot.meta.class=="HUNTER" then
+        local modes={"none","target","any"}
+        entries[#entries+1]={name="公共 OT 检测",values={"关","当前目标","周围敌人"},
+            get=function()
+                local mode=L.V2:Config().survive.otMode
+                return mode=="target" and 2 or mode=="any" and 3 or 1
+            end,
+            set=function(_,value) L.V2:Config().survive.otMode=modes[value] end}
+        end
+        if plan=="fire_mage" then entries[#entries+1]=opts.autoSpellsteal end
+        local function choice(key,labels,keys,default)
+            local o=opts[key]
+            if not o then return end
+            entries[#entries+1]={name=o.name,values=labels,get=function()
+                for i,value in ipairs(keys) do if o.get()==value then return i end end
+                return default
+            end,set=function(_,v) o.set(nil,keys[v]) end}
+        end
+        if rot.meta.class=="HUNTER" then
+            choice("hunterMisdirectionTarget",{"自动","焦点","坦克","宠物"},{"auto","focus","tank","pet"},1)
+            if plan=="survival" then choice("hunterAimedMode",{"自动","优先瞄准","只用多重","仅移动瞄准","仅站定瞄准"},{"always","prefer","off","moving","stationary"},1) end
+        end
+        draw()
+    end
+    return panel
+end
 local function refresh()
     local _, class = UnitClass("player")
     local plan = L.Registry.ResolveActivePlan()
@@ -158,8 +283,21 @@ local function refresh()
         enabledButton:SetText(current.enabled and "暂停提示" or "启用提示")
         local p=panels[page]
         pageButton:SetText(p and p.title or "概览")
+        local rescue = not p and plan == "resto_druid" and class == "DRUID" and rot ~= nil
+        local raid = not p and rot and rot.meta.class==class and (rot.mageSettings~=nil or rot.raidSettings~=nil)
+        if raid then
+            if not raidPanel then raidPanel=buildRaidPanel() end
+            raidPanel:Load(plan,rot)
+        end
+        if raidPanel then raidPanel:SetShown(not not raid) end
+        if rescue and not rescuePanel then rescuePanel = buildRescuePanel(rot) end
+        if rescuePanel then rescuePanel:SetShown(rescue) end
         if p then
             body:SetText(display(invoke(p),1800))
+        elseif raid then
+            body:SetText("当前建议    "..label.."\n\n左键切换，右键反向调整。团本设置按专精保存，OT 检测全职业共用。\n只提示操作，请手动施法。")
+        elseif rescue then
+            body:SetText("当前建议    "..label.."\n\n自然迅捷配合治疗之触，按预计血量选择急救目标。\n激活只在战斗中提示，队友需由你选中。\n请手动选择目标并施法。\n\n左键切换或增加 5%，右键反向调整。")
         else
             local names={}
             for id in pairs(faults) do names[#names+1]=id end
@@ -190,7 +328,7 @@ local function label(parent,x,y,w,h)
 end
 local function build()
     window=AzeUI:Panel("LiuyueChronoWindow",520,340)
-    window.title:SetText("小六月 · 时光    1.2.0")
+    window.title:SetText("小六月 · 时光    1.2.1")
     window:SetClampedToScreen(true)
     local function button(x,w,cb)
         local b=AzeUI:Button(window,"","normal",w,26)
@@ -252,7 +390,7 @@ L:RegisterEvent("PLAYER_LOGIN",function()
     SLASH_LIUYUECHRONO1="/lyc"
     SlashCmdList.LIUYUECHRONO=function(msg)
         if msg=="status" then
-            L:Print(lastProblem or ("v1.2.0 · "..tostring(current.plan)))
+            L:Print(lastProblem or ("v1.2.1 · "..tostring(current.plan)))
             for id,why in pairs(faults) do L:Print(id.." "..why) end
         else window:SetShown(not window:IsShown()) end
     end

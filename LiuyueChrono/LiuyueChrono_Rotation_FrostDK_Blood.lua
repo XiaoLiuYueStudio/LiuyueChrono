@@ -14,15 +14,6 @@ function Blood.PestThreshold(build)
     return build=="unknown" and 5 or 4
 end
 
-local function burst(s)
-    local action = Core.LastDragon(s) or Core.Potion(s)
-    if action then return action end
-    Core.CheckDragonProc(s)
-    return Core.Equipment(s)
-        or Core.WallDragon(s)
-        or Core.Opener(s)
-end
-
 local function area(s)
     return Core.Cleave(s)
         or Core.AreaProcs(s)
@@ -45,7 +36,7 @@ end
 function Blood.Priority(s)
     local action = Core.FinishWall(s)
         or Core.RescueDisease(s)
-        or burst(s)
+        or Core.Burst(s)
         or Core.Resume(s)
         or Core.Finish(s)
         or Core.MissingDisease(s)

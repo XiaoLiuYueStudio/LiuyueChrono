@@ -1,7 +1,7 @@
 local _, LiuyueChrono = ...
 _G.LiuyueChrono = LiuyueChrono
 
-LiuyueChrono.version = "1.2.0"
+LiuyueChrono.version = "1.2.1"
 LiuyueChrono.author = "六月耶"
 
 -- 职业检测：非支持职业跳过核心模块初始化
@@ -102,4 +102,4 @@ function LiuyueChrono:GetAOEMode(sceneOverride)
     return "smart"
 end
 
-LiuyueChrono.BUILD_TAG = "1.2.0"
+LiuyueChrono.BUILD_TAG = "1.2.1"

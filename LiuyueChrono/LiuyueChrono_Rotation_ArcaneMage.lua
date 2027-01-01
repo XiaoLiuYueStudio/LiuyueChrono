@@ -32,7 +32,7 @@ local function Decide()
     stacks = stacks or 0
     local missileProc = (CS:GetBuff("player", 44401, "HELPFUL") or 0) > 0
     local arcanePower = (CS:GetBuff("player", S.power, "HELPFUL") or 0) > 0
-    if UnitAffectingCombat("player") and APL:IsTargetBossUnit() and Util.SceneBurstOK()
+    if not (L.MageMechanics and L.MageMechanics.hold) and UnitAffectingCombat("player") and APL:IsTargetBossUnit() and Util.SceneBurstOK()
         and mana >= 0.35 and not moving then
         if ready(S.power) then return S.power end
         if ready(S.veins) then return S.veins end

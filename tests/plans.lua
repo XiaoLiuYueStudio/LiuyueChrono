@@ -45,7 +45,7 @@ for cls in pairs(L.Registry.GetSupportedClasses()) do
         if not ok then failed=failed+1;print("FAILED",p.id,err) end
         tick(nil,.2)
         SlashCmdList.LIUYUECHRONO("status")
-        if api.Snapshot().plan~=p.id or L._lastAPLError or not status:find("v1.2.0",1,true) then
+        if api.Snapshot().plan~=p.id or L._lastAPLError or not status:find("v1.2.1",1,true) then
             failed=failed+1
             print("FAILED",p.id,L._lastAPLError or status)
         end

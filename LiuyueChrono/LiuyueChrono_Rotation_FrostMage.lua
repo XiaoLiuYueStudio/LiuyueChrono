@@ -612,7 +612,8 @@ local function GetNextSpell()
     if novaAvailable and IsUsableSpell and not IsUsableSpell(novaAvailable) then novaAvailable=false end
     local novaReady = novaAvailable and (not wave or wave.stable)
     local gate=LiuyueChrono.V2 and LiuyueChrono.V2.Burst
-    local canBurst = isBoss and Util.SceneBurstOK() and (not gate or gate:AllowedOnTarget())
+    local canBurst = not (LiuyueChrono.MageMechanics and LiuyueChrono.MageMechanics.hold)
+        and isBoss and Util.SceneBurstOK() and (not gate or gate:AllowedOnTarget())
     if heroBuff~=0 then heroSeen=true end
     local autoIcyVeins = LiuyueChrono:GetSpecConfig("autoIcyVeins")
     local skills = LiuyueChrono.RotationSkills

@@ -1115,6 +1115,16 @@ local function NearbyKarazhanTargets(rule)
 end
 
 function BS:KarazhanBladeFlurryAllowed(encounterID, targetName, targetHP, targetTTD)
+    if encounterID==100652 or encounterID==100656 then encounterID=encounterID-100000 end
+    if encounterID==2444 then encounterID=652 end
+    if encounterID==652 or encounterID==656 then
+        local raid=LiuyueChrono.RaidMechanics
+        if raid and (LiuyueChrono:GetSpecConfig("raidPair")==false or not raid.Enabled(encounterID,karazhanBladeFlurry[encounterID].boss)) then return true end
+        if raid and (targetName=="午夜" or targetName=="猎手阿图门" or targetName=="馆长")
+            and ActiveKarazhanRule(karazhanBladeFlurry[encounterID]) then
+            return not raid.PairHold(10,14,10)
+        end
+    end
     local rule = ActiveKarazhanRule(karazhanBladeFlurry[encounterID])
     if not rule then return true end
     if rule.finish and targetName == rule.boss and targetHP > 0 and targetHP <= 15 and targetTTD <= 20 then
@@ -1135,6 +1145,10 @@ function BS:KarazhanFanMode(encounterID, targetName)
 end
 
 function BS:KarazhanHasBladeFlurryRule(encounterID)
+    if encounterID==100652 or encounterID==100656 then encounterID=encounterID-100000 end
+    if encounterID==2444 then encounterID=652 end
+    if (encounterID==652 or encounterID==656) and LiuyueChrono.RaidMechanics
+        and (LiuyueChrono:GetSpecConfig("raidPair")==false or not LiuyueChrono.RaidMechanics.Enabled(encounterID,karazhanBladeFlurry[encounterID].boss)) then return false end
     return ActiveKarazhanRule(karazhanBladeFlurry[encounterID]) ~= nil
 end
 

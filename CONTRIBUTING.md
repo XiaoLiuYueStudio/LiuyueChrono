@@ -2,11 +2,11 @@
 
 从自己熟悉的职业或一个可重现的问题开始。先阅读 [开发指南](docs/SDK.md)。可以贡献提示、界面、复盘指标、测试案例或修正翻译，不限于主循环。
 
-1. [派生仓库](https://github.com/dreamwwb-cmyk/LiuyueChrono/fork)，从 main 创建分支。
+1. [派生仓库](https://github.com/XiaoLiuYueStudio/LiuyueChrono/fork)，从 main 创建分支。
 2. 修改一项行为。提示扩展放在 examples 的独立目录中。首领规则请写明服、难度、遭遇编号和触发条件。说明适用的天赋、装备和普通团队场景，避免把极端战斗时长作为固定时机。
 3. 用 Python 3.10 以上版本、Node.js 20 以上版本运行下方检查。测试使用合成数据，不需要账号或战斗日志。
 4. 进游戏验证加载、战斗开始与结束、切换目标、切换天赋以及未学习技能的情况。无法实测的步骤请明确注明。
-5. [创建 PR](https://github.com/dreamwwb-cmyk/LiuyueChrono/compare)，说明改动前后的表现与测试结果。维护者复核后合并。发现回归时优先补复现测试。
+5. [创建 PR](https://github.com/XiaoLiuYueStudio/LiuyueChrono/compare)，说明改动前后的表现与测试结果。维护者复核后合并。发现回归时优先补复现测试。
 
 ```sh
 python -m pip install "lupa==2.9"

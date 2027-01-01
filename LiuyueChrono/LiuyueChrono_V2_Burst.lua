@@ -130,6 +130,9 @@ function Burst:AllowedOnTarget()
         allowed, reason = false, "encounter_reserve"
     elseif policy and policy.ShouldBurst and not policy:ShouldBurst(name, verified) then
         allowed, reason = false, "target_list"
+    elseif verified and LiuyueChrono.RaidMechanics
+        and LiuyueChrono.RaidMechanics.Hold(LiuyueChrono.Registry.ResolveActivePlan(),name) then
+        allowed, reason = false, "raid_window"
     elseif verified then
         allowed, reason = true, "boss_target"
     else
@@ -267,6 +270,9 @@ end
 local sequences = {castsequence=true, castrandom=true, userandom=true, ["施放序列"]=true}
 local singles = {cast=true, use=true, petautocaston=true, ["施放"]=true, ["使用"]=true}
 function Burst:WithoutOffensiveBurst(action, trinketsOnly)
+    -- 仅放行内置的解控和 OT 技能，用户自定义宏仍按进攻规则过滤。
+    if LiuyueChrono.RaidMechanics and LiuyueChrono.RaidMechanics.IsDefense(action) then return nil end
+    if LiuyueChrono.MageMechanics and LiuyueChrono.MageMechanics.IsDefense(action) then return nil end
     local kind, value = action[2], action[3]
     if kind == "spell" then
         if not trinketsOnly and (IsBurstSpell(tostring(value)) or IsBurstSpell(tostring(action[1]))) then return false end

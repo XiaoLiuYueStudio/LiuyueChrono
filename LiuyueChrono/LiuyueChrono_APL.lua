@@ -1161,11 +1161,38 @@ function APL:GetNextSpell()
     -- 喝水/进食/假死/影遁/上马时返回空宏席位，绝不退回 /startattack 平砍，
     -- 也绝不顺带把战前药水喝掉（旧行为：喝水按一下就开始平砍）。
     local V2 = LiuyueChrono.V2
+    local H=LiuyueChrono.Hunter
+    local nativeHunter=H and H.Resume and select(2,UnitClass("player"))=="HUNTER"
+        and not (LiuyueChrono.WAHost and LiuyueChrono.WAHost:IsWA())
+        and LiuyueChrono.RaidMechanics and LiuyueChrono.RaidMechanics.plans[LiuyueChrono.Registry.ResolveActivePlan()]=="HUNTER"
+    if nativeHunter then
+        local resume=H.Resume()
+        if resume then return resume end
+        if H.Feigning() then return -761 end
+    end
     if V2 and V2.Survive and V2.Survive.ShouldIdle and V2.Survive:ShouldIdle() then
         return V2.Survive.IdleActionID
     end
+    -- 法师机制先于公共 OT 停手和进攻物品。等待偷取期间保留普通输出。
+    local mage=LiuyueChrono.MageMechanics
+    if mage and mage.active then
+        local ok,action=pcall(mage.Evaluate)
+        if ok and action then return action end
+        if not ok then
+            mage.hold,mage.handlesOT=false,false
+            if LiuyueChrono.ActionHistory then LiuyueChrono.ActionHistory:Error("mage",action) end
+            LiuyueChrono._lastAplError,LiuyueChrono._lastAplErrorAt=tostring(action),GetTime()
+        end
+    end
+    local mageHold=mage and mage.hold
+    local raid=LiuyueChrono.RaidMechanics
+    if raid then
+        local action=raid.Evaluate()
+        if action then return action end
+    end
     -- V2 生存组：OT 停手（默认关闭；坦克专精请保持 none）
-    if V2 and V2.Survive and V2.Survive.ShouldIdleForOT and V2.Survive:ShouldIdleForOT() then
+    if not (mage and mage.handlesOT) and V2 and V2.Survive and V2.Survive.ShouldIdleForOT and V2.Survive:ShouldIdleForOT() then
+        if nativeHunter then return H.OTAction() end
         -- 仇恨停手也可能用消失。保留时继续停手，只有指定读条末段才放行。
         local bs, reg = LiuyueChrono.BossStrats, LiuyueChrono.Registry
         local active = reg and reg.ResolveActivePlan and reg.ResolveActivePlan()
@@ -1192,6 +1219,10 @@ function APL:GetNextSpell()
         return V2.Survive.IdleActionID
     end
 
+    if nativeHunter and LiuyueChrono.Registry.ResolveActivePlan()=="marksmanship" and UnitAffectingCombat("player") then
+        local interrupt=H.Interrupt()
+        if interrupt then return interrupt end
+    end
     -- 多方案口径：调度当前活跃方案（每专精已选方案，缺省内置）；
     -- Registry 未就绪时回落 selectedSpec，与 Phase 1 行为一致
     local plan = (LiuyueChrono.Registry and LiuyueChrono.Registry.ResolveActivePlan)
@@ -1260,21 +1291,22 @@ function APL:GetNextSpell()
     --   现在提到外层：只要在战斗中就走统一判定（治疗石仍由上方 V2 生存组负责，不重复）。
     do
         local Aux = LiuyueChrono.AuxManager
-        if Aux and plan ~= "arms_warrior" and plan ~= "fury_warrior" and plan ~= "retribution" and UnitAffectingCombat("player") then
+        if not mageHold and Aux and plan ~= "arms_warrior" and plan ~= "fury_warrior" and plan ~= "retribution" and UnitAffectingCombat("player") then
             -- 冰法在专精内提供即时冰脉、群伤与深结保护信息，避免这里抢走 2+1。
             local base = rot and rot.meta and rot.meta.baseSpec or plan
             -- 冰 DK、狂暴战和惩戒骑要先处理打断、核心技能及爆发窗口，再由专精请求装备。
             -- 刺杀在专精内确认本人命中、天赋窗口和冷血衔接。炸弹仍走下方公共入口。
             -- 火法优先处理双飞行燃烧，在专精内再询问装备、手套和炸弹。
-            local ownItems = base == "balance" or base == "shadow" or base == "assassination" or base == "fire_mage" or base == "frost_mage"
-            if not ownItems and base ~= "frost_dk" and Aux.CheckEquipment and not (rot and rot.meta and rot.meta.healer) then
+            -- 冰 DK 三种方案都先看实际铜墙、龙喷和续病，再分配手套、炸弹和其他装备。
+            local ownItems = base == "frost_dk" or base == "balance" or base == "shadow" or base == "assassination" or base == "fire_mage" or base == "frost_mage"
+            if not ownItems and Aux.CheckEquipment and not (rot and rot.meta and rot.meta.healer) then
                 local itemSeat = Aux:CheckEquipment(plan)
                 if itemSeat then return itemSeat end
             end
             -- 【11-14】自管炸弹的专精不让通用流程推 -113（它会走自己的合并席位）
             local bombSeat = nil
             local burst = V2 and V2.Burst
-            if not (LiuyueChrono._selfBombSpecs and LiuyueChrono._selfBombSpecs[plan])
+            if base ~= "frost_dk" and not (LiuyueChrono._selfBombSpecs and LiuyueChrono._selfBombSpecs[plan])
                 and (not burst or burst:AllowedOnTarget()) then
                 bombSeat = Aux:CheckBombs()
             end
@@ -1289,7 +1321,7 @@ function APL:GetNextSpell()
     --     · 长战斗有斩杀 → 留到斩杀线喝（POTION_EXEC_PCT）
     --     · Boss ≤15% → 紧急喝（PM 内建）
     --     · 一场战斗只喝一瓶（PM 内建闩锁）；开关 autoCombatPotion / combatPotion 仍然有效
-    if PM and UnitAffectingCombat("player")
+    if not mageHold and PM and UnitAffectingCombat("player")
         and not (LiuyueChrono._selfPotionSpecs and LiuyueChrono._selfPotionSpecs[plan]) then
         local planMod = LiuyueChrono.CDPlan
         local bCD, bDur, bAllowed = 999, 0, false
@@ -1405,6 +1437,7 @@ function APL:GetNextSpell()
         end
     end
 
+    if nativeHunter then return H.Finish(plan,spell) end
     return spell
 end
 

@@ -316,7 +316,7 @@ local function GetNextSpell()
     end
 
     -- 狂暴之怒（解恐惧）
-    if cd(S.BerserkerRage) <= win and Util.HasFear() then
+    if IsSpellKnown(S.BerserkerRage) and cd(S.BerserkerRage) <= win and LiuyueChrono:GetSpecConfig("raidFear")~=false and Util.HasFear() then
         return S.BerserkerRage
     end
 
@@ -465,8 +465,9 @@ local function GetNextSpell()
     local deadline=(enc and not first) and 1.5 or BS_TRINKET_WAIT_MAX
     local procOK=not required or active or wait>=deadline or closeFight or riskLoss or aoeBlade
     -- 馆长首波等星界光芒进入近身范围。失去一轮的风险、触发即将消失和收尾均不等。
-    local waitFlare=enc==656 and first and aoMode=="smart" and not aoeBlade and not closeFight and not riskLoss
+    local waitFlare=enc==656 and LiuyueChrono:GetSpecConfig("raidPair")~=false and first and aoMode=="smart" and not aoeBlade and not closeFight and not riskLoss
         and combatTime<12 and not (active and procRemain<=6)
+        and (not LiuyueChrono.RaidMechanics or LiuyueChrono.RaidMechanics.PairHold(7,8,10))
     local needRend=not hasRend and rage>=10 and rendCD<=win and targetDeadTime>6
         and LiuyueChrono.RotationSkills.Learned("撕裂",S.Rend) and allowed(S.Rend)
     local canMS=msCD<=win and rage>=30

@@ -153,6 +153,7 @@ end
 -- 射击/生存：无效落点没有成功回执时，让出一轮给其它技能，再尝试。兽王有独立重试状态。
 local trapOffered, trapRetry, trapTarget = nil, 0, nil
 function H.OfferTrap(spec, gcd, window)
+    if L:GetSpecConfig("hunterGround")==3 and not H.SafeHover() then return false end
     local now, target = GetTime(), UnitGUID("target")
     if now < trapRetry then return false end
     if not H.TrapReady(spec, gcd, window) then trapOffered = nil; return false end
@@ -432,7 +433,7 @@ function H.MisdirectionAction(gcd, window)
     local mode = L:GetSpecConfig("hunterMisdirectionTarget") or "auto"
     local function recipient(unit)
         return UnitExists(unit) and UnitIsFriend("player", unit) and not UnitIsDead(unit)
-            and not UnitIsUnit("player", unit) and H.InRange("误导", unit) == true
+            and not UnitIsUnit("player", unit) and (not UnitIsConnected or UnitIsConnected(unit)) and H.InRange("误导", unit) == true
     end
     if (mode == "auto" or mode == "focus") and recipient("focus") then return 34477 end
     if mode == "auto" and recipient("targettarget") then return MD_TARGET end
@@ -518,7 +519,7 @@ function H.AddOptions(options, aimedDefault)
         get=function() return L:GetSpecConfig("hunterMisdirectionTarget") or "auto" end,
         set=function(_, value) L:SetSpecConfig("hunterMisdirectionTarget", value) end,
     }
-    if options.bmHeader then
+    do
         options.hunterMisdirectionTarget.values.tank = "当前坦克或团队坦克"
         options.hunterMisdirectionTarget.values.named = "指定队员"
         options.bmMisdirName = {
@@ -526,6 +527,8 @@ function H.AddOptions(options, aimedDefault)
             order=151.5, get=function() return L:GetSpecConfig("bmMisdirName") or "" end,
             set=function(_, value) L:SetSpecConfig("bmMisdirName", strtrim(value or "")) end,
         }
+    end
+    if options.bmHeader then
         range("bmPullHawk", "倒数雄鹰射击", "可能提前开怪。0 关闭，开启后替代预读稳固。", 155.1, 0, 3.5, 0.5)
         range("bmPullAspect", "倒数龙鹰守护", "倒数时切回龙鹰守护，0 关闭。", 155.2, 5, 10, 0.5)
     end

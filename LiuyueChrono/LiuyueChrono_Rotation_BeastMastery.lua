@@ -2103,10 +2103,11 @@ do
         return (UnitGroupRolesAssigned and UnitGroupRolesAssigned(u)=="TANK")
             or (GetPartyAssignment and GetPartyAssignment("MAINTANK",u))
     end
-    function BMPlan.Misdirect(gcd)
+    local baseMisdirect=Hunter.MisdirectionAction
+    function BMPlan.Misdirect(gcd,window)
         local mode = f01("hunterMisdirectionTarget")
-        if mode ~= "tank" and mode ~= "named" then return Hunter.MisdirectionAction(gcd, v06) end
-        if not Hunter.Ready(v08.Misdirection, gcd, v06, nil, "误导")
+        if mode ~= "tank" and mode ~= "named" then return baseMisdirect(gcd,window or v06) end
+        if not Hunter.Ready(v08.Misdirection, gcd, window or v06, nil, "误导")
             or CS:GetBuff("player", v08.Misdirection, "HELPFUL") ~= 0 then return end
         local raid = IsInRaid and IsInRaid()
         local name = mode == "named" and strtrim(f01("bmMisdirName") or "") or ""
@@ -2136,6 +2137,7 @@ do
         miss.mode, miss.name, miss.raid, miss.untilAt = mode, name, raid, now + 0.2
         BMPlan.misdirMiss = miss
     end
+    Hunter.MisdirectionAction=BMPlan.Misdirect
 end
 
 function BMPlan.Count(scene, limit, pack)
@@ -2262,7 +2264,9 @@ local function Rotation()
         return actionID
     end
 
-    if not aspectWrapMode then
+    local targetTTD, ttdConfident = f20()
+    local petCost=inCombat and petState=="dead" and math.max(10,Util.CastTime(v08.RevivePet)+5) or 5
+    if not aspectWrapMode and (not inCombat or not ttdConfident or targetTTD>=petCost) then
         local petAction = v11.Action(petState, inCombat, moving, gcd)
         if petAction then return petAction end
     end
@@ -2299,7 +2303,6 @@ local function Rotation()
             v19.outOfRangeSince = 0
         end
     end
-    local targetTTD, ttdConfident = f20()
     local targetHP = f14("target")
     local currentGUID = UnitGUID("target") or ""
     local viperStingRemaining = f12("target", v08.ViperSting)
@@ -2395,9 +2398,14 @@ local function Rotation()
         and Hunter.BurstAllowed(verifiedBoss, false, cooldownTTDConfident and targetTTD, finishing and 2 or 7)
     local groundBlocked = cleaveBlocked or aoMode == "single" or control
     local baitOK = not groundBlocked and v07.AutoPorcupine and BMPlan.GroundOK(v07.BaitMode, scene, pack)
-    -- 王子实测豪猪到首发脊刺约 4～5.6 秒。若赶不上，连同稳固让位和乱射预留一起取消。
-    if prince and baitOK and ttdConfident and targetTTD < gcd + 10 then
-        baitOK = targetTTD >= gcd + BMPlan.BaitCooldown(gcd) + 4
+    -- 只扩展到开启场景规则的 P7 本体。无法赶上首发脊刺时同时释放稳固和乱射的预留。
+    if p7 and verifiedBoss and baitOK and ttdConfident and targetTTD < gcd + 10 then
+        local cd=BMPlan.BaitCooldown(gcd)
+        local minimum=prince and 4 or 0
+        if BMPlan.porcupineUsed then
+            minimum=math.max(minimum,v07.PorcupineBossRecastTTD,1+2*math.max(f3b(),f3a()))
+        end
+        baitOK=targetTTD>=gcd+cd+minimum
     end
     local trapOK = not groundBlocked and v07.AutoTrap and BMPlan.GroundOK(v07.TrapMode, scene, pack)
     local petBurst = allowCooldowns and petState == "alive" and stance ~= "manual"
@@ -2448,7 +2456,7 @@ local function Rotation()
     local execute = Hunter.SecondaryKill(gcd, v06)
     if execute then return f7e(execute) end
     -- 目标选择已检查冷却和距离。没有施法回执（目标变更、视线等）时也要让出输出。
-    local md = autoMisdirection and BMPlan.Misdirect(gcd)
+    local md = autoMisdirection and (f01("hunterMDTiming") or 2)==2 and BMPlan.Misdirect(gcd)
     if md and f0f(v08.Misdirection, 0) then return md end
 
     local serpentRemaining = f12("target", v08.SerpentSting)
@@ -3051,7 +3059,7 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             markMinTTD = { type = "range", name = "印记最小TTD", desc = "", min = 5, max = 60, step = 1, order = 103, get = cfgGet("markMinTTD", 25), set = cfgSet("markMinTTD") },
             trapMinTTD = { type = "range", name = "陷阱最小TTD", desc = "", min = 0, max = 30, step = 1, order = 104, get = cfgGet("trapMinTTD", 6), set = cfgSet("trapMinTTD") },
             porcupineMinTTD = { type = "range", name = "豪猪最小TTD", desc = "控制首只豪猪和小怪战斗的目标最短存活时间。", min = 0, max = 30, step = 1, order = 105, get = cfgGet("porcupineMinTTD", 6), set = cfgSet("porcupineMinTTD") },
-            porcupineBossRecastTTD = { type = "range", name = "首领补豪猪最小TTD", desc = "从第二只豪猪开始，目标预计存活时间需达到设定值。开启玛克扎尔王子规则时，施放后至少留 4 秒让脊刺命中。", min = 0, max = 30, step = 1, order = 105.5, get = cfgGet("porcupineBossRecastTTD", 2), set = cfgSet("porcupineBossRecastTTD") },
+            porcupineBossRecastTTD = { type = "range", name = "首领补豪猪最小TTD", desc = "从第二只豪猪开始，目标预计存活时间需达到设定值。开启 P7 首领规则且预估可靠时，续放还需留出落地和两次稳固的时间，王子至少 4 秒。", min = 0, max = 30, step = 1, order = 105.5, get = cfgGet("porcupineBossRecastTTD", 2), set = cfgSet("porcupineBossRecastTTD") },
             bestialWrathMinTTD = { type = "range", name = "狂野怒火最小TTD", desc = "", min = 3, max = 30, step = 1, order = 106, get = cfgGet("bestialWrathMinTTD", 10), set = cfgSet("bestialWrathMinTTD") },
             rapidFireMinTTD = { type = "range", name = "急速最小TTD", desc = "", min = 3, max = 40, step = 1, order = 107, get = cfgGet("rapidFireMinTTD", 12), set = cfgSet("rapidFireMinTTD") },
             burstItemsMinTTD = { type = "range", name = "爆发饰品最小TTD", desc = "", min = 3, max = 60, step = 1, order = 108, get = cfgGet("burstItemsMinTTD", 15), set = cfgSet("burstItemsMinTTD") },

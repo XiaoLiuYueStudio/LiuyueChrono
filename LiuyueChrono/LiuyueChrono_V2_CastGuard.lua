@@ -29,8 +29,10 @@ local KEYWORDS = {
 
 local MARGIN = 0.15     -- 余量：读条结束时间要早于打断落地这么多秒才算安全
 
+local mage=select(2,UnitClass("player"))=="MAGE"
 local function isInterruptish(name)
     if not name then return false end
+    if mage and (name=="低沉咆哮" or name=="破胆咆哮" or name=="重型撞击") then return true end
     for i = 1, #KEYWORDS do
         if name:find(KEYWORDS[i], 1, true) then return true end
     end
@@ -84,6 +86,11 @@ function G:ShouldHold(spellID)
     if not spellID then return false end
     local inc = self:Incoming()
     if not inc then return false end
+    if mage and (spellID==-33312 or spellID==-33400 or spellID==-33401) then
+        local plan=LiuyueChrono.Registry.ResolveActivePlan()
+        if plan=="frost_mage" then spellID=42842
+        elseif plan=="fire_mage" and spellID==-33312 then spellID=42833 end
+    end
     local castSec = LiuyueChrono.Util.CastTime(spellID)
     if castSec <= 0 then return false end
     -- 读条时间 + 余量 > 打断落地时间 → 会被打断，放弃这次

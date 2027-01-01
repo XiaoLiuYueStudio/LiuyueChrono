@@ -250,6 +250,12 @@ function R:ShouldFire(normalSpell)
     -- 冰法自行处理首轮、后续、卡 CD 和收尾，不能让外层推荐覆盖深结或受保护的引导。
     if key == "frost_mage" then return false, "冰法循环独立调度" end
     if key == "fire_mage" then return false, "火法循环独立调度" end
+    local raid=LiuyueChrono.RaidMechanics
+    if raid and raid.Protected(normalSpell) then return false,"保留团本应对" end
+    local mage=LiuyueChrono.MageMechanics
+    if key=="arcane_mage" and mage and (mage.hold or mage.IsAction(normalSpell)) then
+        return false,"奥法优先处理首领机制"
+    end
     if key=="arms_warrior" and (normalSpell==-423 or normalSpell==-428 or normalSpell==11578
         or normalSpell==20252 or normalSpell==18499 or normalSpell==1719 or normalSpell==-420
         or normalSpell==46924 or normalSpell==-4283 or normalSpell==-4284 or normalSpell==-231 or normalSpell==-115
@@ -258,6 +264,7 @@ function R:ShouldFire(normalSpell)
         return false,"武器战保留打断、接近与爆发动作"
     end
     local sid, cd = self:Picked()
+    if (key=="arcane_mage" or (raid and raid.defense[key] and not (LiuyueChrono.WAHost and LiuyueChrono.WAHost:IsWA()))) and (sid==59752 or sid==7744) then return false,"解控专用" end
     if not sid then return false, "没学会种族爆发技" end
     if (cd or 0) > 0.2 then return false, string.format("CD中(%.0fs)", cd) end
     if NEVER_OVERRIDE[normalSpell] then return false, "让位爆发/保命" end

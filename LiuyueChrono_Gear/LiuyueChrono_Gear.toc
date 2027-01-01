@@ -1,5 +1,5 @@
 ## Interface: 38002
 ## Title: 小六月·装备检查
-## Version: 1.2.0
+## Version: 1.2.1
 ## Dependencies: LiuyueChrono
 Panel.lua

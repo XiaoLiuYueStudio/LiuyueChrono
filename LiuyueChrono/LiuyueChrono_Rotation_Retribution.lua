@@ -203,6 +203,9 @@ end
 
 -- 夜之魇转阶段前不新起长引导。只短等一次，停血或错误血量不能一直压住爆发。
 local function beforeFlight(now,hp)
+    if LiuyueChrono.RaidMechanics then
+        return LiuyueChrono.RaidMechanics.Hold(LiuyueChrono.Registry.ResolveActivePlan(),"夜之魇")
+    end
     if not hp or hp<=0 then return false end
     local mark=math.floor(hp/25)*25
     if mark<25 or mark>75 or hp-mark>2.5 then return false end
@@ -548,7 +551,7 @@ local function GetNextSpell()
             (p7 and finish or (not p7 and targetDeadTime<15 and targetDeadTime>3))
         local canOpen=burstOK and (not p7 or (inCombatNow and closeRange))
         local holdPhase=openingJuliet or (p7==662 and name==bossNames[662] and not retiring
-            and beforeFlight(now, APL:GetHPPercent("target")))
+            and LiuyueChrono:GetSpecConfig("raidFlight")~=false and beforeFlight(now, APL:GetHPPercent("target")))
         -- 已经有裁决时尽快兑现。还未开始祈求时，转阶段短等不占用超时计时。
         if sanctifiedBuffRem>0 or wingsUp then holdPhase=false end
         if p7 and wingsReady and canOpen and not holdPhase then wingsReadyAt=wingsReadyAt or now
