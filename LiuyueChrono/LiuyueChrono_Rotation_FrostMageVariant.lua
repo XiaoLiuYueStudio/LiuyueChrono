@@ -139,11 +139,23 @@ local function countUnit(u)
     if snowBoss[pack.enc] and apl:GetHPPercent(u) > 15 then pack.healthy=pack.healthy+1 end
 end
 
-function FV:Nearby()
-    local now, target = GetTime(), UnitGUID("target")
+local function encounter()
     local enc = LiuyueChrono.currentEncounterID or 0
     if enc >= 100000 then enc=enc-100000 end
     if enc == 0 then enc=encounterNames[UnitName("target")] or 0 end
+    return enc
+end
+
+-- 暴风雪落在鼠标处，莫罗斯嗜血阶段无需等三个敌人靠近法师。
+function FV:MoroesSnow()
+    local enc=encounter()
+    return enc==653 and ruleEnabled(enc,snowBoss[enc]) and not LiuyueChrono:IsForceSingle()
+        and (LiuyueChrono:IsManualAOE() or LiuyueChrono:GetSpecConfig("smartBlizzard")~=false)
+end
+
+function FV:Nearby()
+    local now, target = GetTime(), UnitGUID("target")
+    local enc = encounter()
     if now-pack.at < 0.1 and pack.guid==target and pack.enc==enc then return pack end
     local lastN = pack.n
     if enc ~= pack.enc or now-pack.at > 2 then
@@ -215,7 +227,7 @@ function FV:ResetCombat()
     pack.snowSince,pack.snowOffer = nil,nil
 end
 
--- 保留玩家的地面选点。未点出时短暂退回常规循环，避免持续提示同一张地面宏。
+-- 常规智能暴风雪保留重试间隔，避免落点无效时卡住。莫罗斯嗜血阶段独立处理。
 function FV:OfferSnow()
     local now=GetTime()
     if not pack.snowOffer or now-pack.snowOffer>=4 then pack.snowOffer=now end

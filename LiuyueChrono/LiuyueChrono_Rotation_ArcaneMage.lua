@@ -12,7 +12,8 @@ local names = {
 }
 local actions = {}
 for id, name in pairs(names) do
-    actions[#actions + 1] = { id, "macro", "/cast " .. name, GetSpellTexture(id) }
+    local cast = id == S.blizzard and "/cast [@cursor,nochanneling] " or "/cast "
+    actions[#actions + 1] = { id, "macro", cast .. name, GetSpellTexture(id) }
 end
 table.sort(actions, function(a, b) return a[1] < b[1] end)
 
