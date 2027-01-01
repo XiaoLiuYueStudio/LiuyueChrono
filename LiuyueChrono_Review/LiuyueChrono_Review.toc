@@ -2,5 +2,5 @@
 ## Title: 小六月·手法复盘
 ## Notes: 使用本地高级战斗日志复盘个人战斗
 ## Author: 六月耶
-## Version: 1.2.2
+## Version: 1.2.3
 LiuyueChrono_Review.lua

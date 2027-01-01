@@ -304,7 +304,7 @@ function Skills.Fallback(rotation, respectCasting)
         for _, fallback in ipairs(list) do
             local id = fallback.learned()
             local canCast = id and (not moving or (GetSpellInfo and select(4, GetSpellInfo(id)) == 0))
-            if canCast and not (L.ActionHistory and L.ActionHistory:Skip(fallback.macro))
+            if canCast and (not rotation.AllowFallback or rotation.AllowFallback(id)) and not (L.ActionHistory and L.ActionHistory:Skip(fallback.macro))
                 and fallback.config.get() and IsUsableSpell and IsUsableSpell(id)
                 and (not IsSpellInRange or IsSpellInRange(fallback.name, "target") ~= 0)
                 and L.Util.CD(id, gcd) <= window and (not guard or not guard:ShouldHold(id)) then

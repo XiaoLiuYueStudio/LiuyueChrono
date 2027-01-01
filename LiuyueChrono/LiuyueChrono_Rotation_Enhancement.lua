@@ -23,13 +23,14 @@ local function nextHint()
     local mode=L:GetAOEMode()
     local aoe=mode=="aoe" or (mode=="smart" and (apl:GetSceneEnemyCount(10) or apl:GetEnemyCount(10) or 1)>=3)
     local fire,name=GetTotemInfo(1)
+    local autoTotems=L:GetSpecConfig("autoTotems")~=false
     local shock=cs:GetDebuffMine("target",49233)
     local _,stacks=cs:GetBuff("player",53817)
     local burst=UnitAffectingCombat("player") and apl:IsBossFight() and apl:IsTargetBossUnit()
         and L:GetSpecConfig("autoBurst")
     local skill
     if burst then
-        skill=ready(51533) or (name~="火元素图腾" and ready(2894))
+        skill=ready(51533) or (autoTotems and name~="火元素图腾" and ready(2894))
         if skill then return skill end
     end
     if stacks>=5 then
@@ -37,7 +38,7 @@ local function nextHint()
         if skill then return skill end
     end
     if aoe then
-        skill=(fire and ready(61657)) or (not fire and ready(58734))
+        skill=(fire and ready(61657)) or (autoTotems and not fire and ready(58734))
         if skill then return skill end
     end
     if shock<=1.5 and ready(49233) then return ready(49233) end
@@ -52,6 +53,14 @@ L:RegisterRotation("enhancement",{
     name="增强萨", meta={class="SHAMAN",tab=2,order=2,label="增强萨",sqw=180,
         keyTalents={{tab=2,spellID=17364,name="风暴打击"},{tab=2,spellID=51533,name="野性狼魂"}}},
     ActionEntries=actions,
-    GetDefaultConfig=function() return {autoBurst=true} end,
+    GetDefaultConfig=function() return {autoBurst=true,autoTotems=true} end,
+    GetOptions=function() return {
+            autoTotems = {
+                type = "toggle", name = "自动提示图腾", order = 1.5,
+                desc = "关闭后不再提示放置图腾。",
+                get = function() return L:GetSpecConfig("autoTotems") ~= false end,
+                set = function(_, v) L:SetSpecConfig("autoTotems", v == true) end,
+            },
+    } end,
     GetNextSpell=nextHint
 })

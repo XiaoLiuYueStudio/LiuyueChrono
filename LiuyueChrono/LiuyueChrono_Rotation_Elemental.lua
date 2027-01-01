@@ -275,6 +275,7 @@ local function GetNextSpell()
     local now = GetTime()
     local window = Util.CastWindow()
     local configured = LiuyueChrono
+    local autoTotems = configured:GetSpecConfig("autoTotems") ~= false
     RefreshGear(now)
     local gcd = CS:GetSpellCD(S.GCD) or 0
     local casting = UnitCastingInfo("player")
@@ -295,7 +296,7 @@ local function GetNextSpell()
     local hasShield = AuraUp(CS:GetBuff("player", S.WaterShield, "HELPFUL|PLAYER"))
     local hasWrath = AuraUp(CS:GetBuff("player", 63283, "HELPFUL"))
     local function needWrath()
-        return wrathGlyph and not hasWrath and not feOut and not feGuard
+        return autoTotems and wrathGlyph and not hasWrath and not feOut and not feGuard
             and not (fireName and fireName:find("天怒图腾", 1, true)) and Known(S.TotemOfWrath)
     end
 
@@ -311,7 +312,7 @@ local function GetNextSpell()
             end
         end
         if configured:GetSpecConfig("autoWaterShield") and not hasShield and Known(S.WaterShield) then return S.WaterShield end
-        if not feOut and not feGuard and not HasAllTotems(3) and Known(S.CallOfElements) then return S.CallOfElements end
+        if autoTotems and not feOut and not feGuard and not HasAllTotems(3) and Known(S.CallOfElements) then return S.CallOfElements end
         if needWrath() then return S.TotemOfWrath end
         if PM then
             local prePot = PM:CheckPreCombatPotion({
@@ -444,7 +445,7 @@ local function GetNextSpell()
         return canLust and S.BurstMacroLust or S.BurstMacro
     end
 
-    local feReady = configured:GetSpecConfig("useFireElemental") and burstOK and not isAddPhase and not feOut and not feGuard
+    local feReady = autoTotems and configured:GetSpecConfig("useFireElemental") and burstOK and not isAddPhase and not feOut and not feGuard
         and targetLife > 8 and (not feSummonedTime or now - feSummonedTime >= FE_CD)
     if feReady then
         local plain = Known(S.FireElemental)
@@ -480,7 +481,7 @@ local function GetNextSpell()
     if novaAOE and ready(S.FireNova) and Known(S.FireNova) then return S.FireNova end
     if chainAOE and chainReady and (not moving or emInstant) then return S.ChainLightning end
 
-    if not moving and not feOut and not feGuard
+    if autoTotems and not moving and not feOut and not feGuard
         and (not feReady or (now >= feOfferUntil and now < feRetryAt)) then
         local meleePack = (manualAOE or intelligentAOE) and nearTarget and nearCount >= 3
         if meleePack and not magmaOut and Known(S.MagmaTotem) then return S.MagmaTotem end
@@ -595,6 +596,7 @@ LiuyueChrono:RegisterRotation("elemental", {
             useElementalMastery = true,
             useBloodlust = false,
             autoVolcano = true,
+            autoTotems = true,
             useFireElemental = true,
             autoThunderstorm = true,
             autoWaterShield = true,
@@ -613,6 +615,12 @@ LiuyueChrono:RegisterRotation("elemental", {
 
     GetOptions = function()
         return {
+            autoTotems = {
+                type = "toggle", name = "自动提示图腾", order = 1.5,
+                desc = "关闭后自行放置所有图腾，包括元素的召唤、火元素、天怒、灼热和熔岩。已手动放置的火图腾仍可配合火焰新星。",
+                get = function() return LiuyueChrono:GetSpecConfig("autoTotems") ~= false end,
+                set = function(_, v) LiuyueChrono:SetSpecConfig("autoTotems", v == true) end,
+            },
             eleHeader = {
                 type = "header",
                 name = "【元素萨专精设置】",

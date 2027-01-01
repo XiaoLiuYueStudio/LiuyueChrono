@@ -102,6 +102,7 @@ local function GetDefaultConfig()
         specialDebuffs   = false, -- TOC/ICC 危险Debuff特判
         support40BG      = false, -- 40人战场单位池（加载期，改动需 /reload）
         useTidalForce    = true,  -- 排队读链子时自动开潮汐之力（用户确认后新增）
+        autoTotems       = true,
         useManaTotem     = true,  -- 低蓝自动插法力之泉图腾（用户确认后新增）
         manaTotemPct     = 60,    -- 法力之泉图腾法力百分比阈值
         -- ===== 吸纳圣光之花面板（2026-11-02）：技能开关 =====
@@ -349,7 +350,7 @@ local function Decide(unitList, isParty)
 
     -- 法力之泉图腾：法力<阈值且水之图腾槽空位时插入（一次插入长期生效，
     -- 槽被占用后自然不再推）
-    if Cfg("useManaTotem", true) and MT_SEAT_ID
+    if Cfg("autoTotems", true) and Cfg("useManaTotem", true) and MT_SEAT_ID
         and ManaPct() < Cfg("manaTotemPct", 60) and WaterSlotFree()
         and HK.SpellReady(S.ManaSpring)
         and (not IsSpellKnown or IsSpellKnown(S.ManaSpring)) then
@@ -460,6 +461,12 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
                 get = function() return LiuyueChrono:GetSpecConfig("useTidalForce") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useTidalForce", v) end,
             },
+            autoTotems = {
+                type = "toggle", name = "自动提示图腾", order = 1.5,
+                desc = "关闭后不自动补法力之泉图腾。重新开启时仍沿用原来的低蓝阈值和图腾设置。",
+                get = function() return LiuyueChrono:GetSpecConfig("autoTotems") ~= false end,
+                set = function(_, v) LiuyueChrono:SetSpecConfig("autoTotems", v == true) end,
+            },
             useManaTotem = {
                 type = "toggle", name = "自动法力之泉图腾",
                 desc = "法力低于阈值且水之图腾槽空位时自动插入（手工插过其他水图腾不会覆盖）",
@@ -542,6 +549,10 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
             GCD = Util.GCDCover(GCD)
         end
         local now = GetTime()
+        -- 半秒缓存内也要立即撤销已关闭的法力之泉，不能把上一次的推荐继续交给按键。
+        if MT_SEAT_ID and lastSeatID==MT_SEAT_ID and (not Cfg("autoTotems",true) or not Cfg("useManaTotem",true)) then
+            lastSeatID, lastCalcTime = nil, now-0.5
+        end
         if (now - lastCalcTime >= 0.5) and (GCD <= Util.CastWindow()) then
             lastCalcTime = now
             -- 分组形态走 HK.GroupMode()：原先直接问 GetNumRaidMembers /

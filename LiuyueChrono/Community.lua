@@ -211,6 +211,7 @@ local function buildRaidPanel()
         if active==plan then return end
         active,group,entries=plan,1,{}
         local opts=rot.GetOptions()
+        if opts.autoTotems then entries[#entries+1]=opts.autoTotems end
         for _,row in ipairs(rot.mageSettings or {}) do entries[#entries+1]=opts[row[1]] end
         for _,row in ipairs(rot.raidSettings or {}) do entries[#entries+1]=opts[row[1]] end
         if rot.meta.class=="MAGE" or rot.meta.class=="HUNTER" then
@@ -284,7 +285,7 @@ local function refresh()
         local p=panels[page]
         pageButton:SetText(p and p.title or "概览")
         local rescue = not p and plan == "resto_druid" and class == "DRUID" and rot ~= nil
-        local raid = not p and rot and rot.meta.class==class and (rot.mageSettings~=nil or rot.raidSettings~=nil)
+        local raid = not p and rot and rot.meta.class==class and (rot.mageSettings~=nil or rot.raidSettings~=nil or plan=="resto_shaman")
         if raid then
             if not raidPanel then raidPanel=buildRaidPanel() end
             raidPanel:Load(plan,rot)
@@ -328,7 +329,7 @@ local function label(parent,x,y,w,h)
 end
 local function build()
     window=AzeUI:Panel("LiuyueChronoWindow",520,340)
-    window.title:SetText("小六月 · 时光    1.2.2")
+    window.title:SetText("小六月 · 时光    1.2.3")
     window:SetClampedToScreen(true)
     local function button(x,w,cb)
         local b=AzeUI:Button(window,"","normal",w,26)
@@ -390,7 +391,7 @@ L:RegisterEvent("PLAYER_LOGIN",function()
     SLASH_LIUYUECHRONO1="/lyc"
     SlashCmdList.LIUYUECHRONO=function(msg)
         if msg=="status" then
-            L:Print(lastProblem or ("v1.2.2 · "..tostring(current.plan)))
+            L:Print(lastProblem or ("v1.2.3 · "..tostring(current.plan)))
             for id,why in pairs(faults) do L:Print(id.." "..why) end
         else window:SetShown(not window:IsShown()) end
     end

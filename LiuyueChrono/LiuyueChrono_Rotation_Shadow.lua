@@ -1,7 +1,7 @@
 -- ============================================================
 -- 暗牧输出循环
 -- 固定起手为可选模式。默认按交织、目标寿命、本人 DOT 与实际引导决策。
--- 渊读条与引导期间保持空宏。P7 升空瞬发和智能灼烧须单独开启。
+-- 渊读条与引导期间保持空宏。升空衔接走同目标瞬发，智能灼烧须单独开启。
 -- 额外目标沿用单位宏，焦点独立维护，不修改当前目标。
 -- ============================================================
 local _, LiuyueChrono = ...
@@ -27,6 +27,7 @@ local function ShadowBurstSourceReady()
 end
 
 local function OfferShadowBurst(now)
+    if not (not LiuyueChrono.GetConfig or LiuyueChrono:GetConfig("auxRacial") ~= false) then return false end
     if not LiuyueChrono:GetSpecConfig("autoBurst") or not Util.SceneBurstOK()
         or (UnitChannelInfo and UnitChannelInfo("player")) then return false end
     local elapsed = shadowBurstOfferedAt and now - shadowBurstOfferedAt
@@ -663,6 +664,15 @@ end
 -- 推荐当前起手套位；未激活返回 nil（回落常规优先级）。
 -- 序列步直接返回宏席位（自带 [nochanneling]，渊引导期自动挡住后续，引导结束才续）；
 -- 尾段自调节：灭CD未就绪用鞭笞填，就绪即收手灭（读满2跳可断鞭）。
+-- 只认本人身上的真实增益，手动开的戒指也有效。鞭笞不可用时保留震爆，避免远距离空转。
+function Flow.HasteOverlap()
+    return (CS:GetBuff("player",1334288,"HELPFUL") or 0) > 0
+        and ((CS:GetBuff("player",2825,"HELPFUL") or 0)>0 or (CS:GetBuff("player",32182,"HELPFUL") or 0)>0)
+        and SkillOn(S.MindFlay) and Learned(S.MindFlay) and IsFlayRange("target")
+        and (not IsUsableSpell or IsUsableSpell(S.MindFlay))
+        and Util.CD(S.MindFlay,CS:GetSpellCD(S.GCD) or 0)<=Util.CastWindow()
+end
+
 local function OpenerRecommend(CastWindow, SWDCD, now)
     if not openerActive or openerIdx < 1 then return nil end
     if now-openerStartTime > OPENER_TOTAL_TIMEOUT or now-openerStepTime > OPENER_STEP_TIMEOUT then
@@ -678,6 +688,7 @@ local function OpenerRecommend(CastWindow, SWDCD, now)
         if step.burst then
             if APL:IsBossFight() and OfferShadowBurst(now) then return BURST_MACRO end
         elseif id and SkillOn(id)
+            and (id ~= S.MindBlast or not Flow.HasteOverlap())
             and (id ~= S.ShadowWordDeath or autoSWD)
             and (id ~= S.ShadowFiend or (LiuyueChrono:GetSpecConfig("autoShadowFiend") and APL:IsBossFight() and Util.SceneBurstOK()))
             and (id ~= S.ShadowWordAbyss or (not IsYuanBlacklisted("target") and Util.CD(id, cd) <= CastWindow))
@@ -817,8 +828,17 @@ function P7.LongCastBlocked(rule, targetName)
         or (CS:GetDebuff("player", 33652, "HARMFUL") or 0) ~= 0
 end
 
-function Flow.CanWeave(rule)
-    return rule and LiuyueChrono:GetSpecConfig("shadowWeave") == true
+function Flow.CanWeave(rule, id)
+    -- 其他副本仅开放续病。明确关闭的 P7 规则不能借公共逻辑重新启用。
+    if not rule then
+        local enc = P7.Encounter()
+        if id ~= S.DevouringPlague or P7.rules[enc] or not UnitAffectingCombat("player")
+            or LiuyueChrono:GetConfig("bossStratsEnabled")==false then return false end
+        local off = LiuyueChrono:GetConfig("disabledBosses")
+        if off and (off[UnitName("target")] or (enc and (off[enc] or off[enc+100000]
+            or off["shadow:"..enc] or off["shadow:"..(enc+100000)]))) then return false end
+    end
+    return LiuyueChrono:GetSpecConfig("shadowWeave") == true
         and not LiuyueChrono:GetSpecConfig("useOpener") and not LiuyueChrono:IsManualAOE()
         and APL:IsTargetBossUnit() and UnitGUID("target") and DotUnit("target")
         and not Controlled("target") and not IsYuanBlacklisted("target")
@@ -831,7 +851,7 @@ function Flow.Preview()
     if not id or UnitGUID("target")~=Flow.planGUID or GetTime()-Flow.planAt>4
         or UnitCastingInfo("player")~=Util.SpellName(S.ShadowWordAbyss)
         or UnitChannelInfo("player") or Util.CastingRemain()>Util.CastWindow()
-        or not SkillOn(id) or not Flow.CanWeave(P7.Active()) or Flow.Mechanic(GetTime(),true)
+        or not SkillOn(id) or not Flow.CanWeave(P7.Active(),id) or Flow.Mechanic(GetTime(),true)
         or (id==S.ShadowWordDeath and not Flow.SafeDeath()) then return end
     return id
 end
@@ -846,7 +866,7 @@ function Flow.Gap(now)
     local id = Flow.planID
     if SWALiftoffState~=1 or now-SWALiftoffTime>0.32 or UnitGUID("target")~=Flow.planGUID
         or Flow.Mechanic(now,true)
-        or not Flow.CanWeave(P7.Active()) or not SkillOn(id) or not Learned(id)
+        or not Flow.CanWeave(P7.Active(),id) or not SkillOn(id) or not Learned(id)
         or IsSpellInRange(Util.SpellName(id),"target")~=1
         or (id==S.ShadowWordPain and (CS:GetDebuffMine("target",id) or 0)~=0)
         or (id==S.DevouringPlague and PlagueRemaining(now,0)>DP_PRE_SWA_LEAD)
@@ -1191,7 +1211,7 @@ local function DecidePriority(p7Rule, p7HoldAbyss)
         if spDur < 600 and Learned(S.Spirit) then
             return S.Spirit
         end
-        if UnitExists("target") and UnitCanAttack("player", "target") and not Moving() and SkillOn(S.MindBlast) then
+        if UnitExists("target") and UnitCanAttack("player", "target") and not Moving() and SkillOn(S.MindBlast) and not Flow.HasteOverlap() then
             return S.MindBlast
         end
     end
@@ -1216,6 +1236,7 @@ local function DecidePriority(p7Rule, p7HoldAbyss)
     local canPain = SkillOn(S.ShadowWordPain)
     local canFlay = SkillOn(S.MindFlay) and IsFlayRange("target")
     local canBlast = SkillOn(S.MindBlast) and castingSpellName ~= mbName and Util.CD(S.MindBlast,GCD) <= CastWindow
+        and not Flow.HasteOverlap()
     local manualSear = canUseSear and LiuyueChrono:IsManualAOE()
     local searReady = canUseSear and Util.CD(S.MindSear,GCD)<=CastWindow and not castingSpellName
     local burstWindow = inBossFight and isCombat and not p7AddPhase and not p7HoldAbyss
@@ -1269,23 +1290,24 @@ local function DecidePriority(p7Rule, p7HoldAbyss)
     local firstWindow = preferFirstAbyss or firstP7 or preOpener
 
     -- 保留五层痛的快照。首轮若四层、触和病均在，渊本身可以补到五层。
-    -- 默认保留升空保护。仅在开启 P7 升空衔接时预选一个同目标瞬发。
+    -- 默认保留升空保护。仅在开启升空衔接时预选一个同目标瞬发。
     if firstP7 and canBlast and SWStack==0 and VTouchDur<=0 and DPDur<=0 then return S.MindBlast end
     if firstWindow and canFiend then return S.ShadowFiend end
     if preOpener and canPain and PainDur<=0 and SWStack>=5 then return S.ShadowWordPain end
     if firstWindow and canUseTouch and VTouchDur==0 then return S.VampiricTouch end
 
-    -- 后续渊由当前目标的三个减益决定。仅在病刚掉或正要掉时允许跨过常规补病分支。
+    -- 渊前衔接由当前目标的三个减益决定。仅在病刚掉或正要掉时允许跨过常规补病分支。
     local abyssReady = singleAbyss and timeForAbyss and (SWStack>=5
         or (firstP7 and SWStack==4 and VTouchDur>VTouchCT and DPDur>0))
     local threshold = abyssThreshold+SWACD
-    local weave = abyssReady and Flow.CanWeave(p7Rule)
-    local weavePain = weave and targetCanKeepPain and canPain and PainDur<=0
+    local weave = abyssReady and Flow.CanWeave(p7Rule, S.DevouringPlague)
+    local weavePain = p7Rule and weave and targetCanKeepPain and canPain and PainDur<=0
         and (firstP7 or (lastAbyssAt>0 and DPDur>threshold and VTouchDur>threshold))
-    local weavePlague = weave and lastAbyssAt>0 and canUsePlague
+    local weavePlague = weave and SWStack>=5 and canUsePlague and Learned(S.DevouringPlague)
+        and IsSpellInRange(Util.SpellName(S.DevouringPlague),"target")==1
         and PainDur>threshold and VTouchDur>threshold and DPDur<=math.min(DP_PRE_SWA_LEAD,threshold)
-        and (DPDur>DP_RECAST_LEAD or Flow.RecentPlague(now,DPDur))
-    local weaveDeath = weave and lastAbyssAt>0 and canUseDeath and timedDeath
+        and (DPDur>0 or Flow.RecentPlague(now,DPDur))
+    local weaveDeath = p7Rule and weave and lastAbyssAt>0 and canUseDeath and timedDeath
         and PainDur>threshold and VTouchDur>threshold and DPDur>threshold and Flow.SafeDeath()
 
     if p7Rule and afterAbyss and not manualSear then
@@ -1560,6 +1582,7 @@ LiuyueChrono:RegisterRotation("shadow", {
         },
     },
     ActionEntries = SHADOW_ACTIONS,
+    AllowFallback = function(id) return id~=S.MindBlast or not Flow.HasteOverlap() end,
     name = "小六月（牧师-暗影）",
 
     GetDefaultConfig = function()
@@ -1584,8 +1607,8 @@ LiuyueChrono:RegisterRotation("shadow", {
     GetOptions = function()
         return {
             shadowWeave = {
-                type = "toggle", name = "P7 渊升空衔接", order = 8.6,
-                desc = "优先级模式下，渊读条末预告下一招。升空后按目标状态补痛、续病，或在有套装或增益且血量安全时打灭。引导开始即停止衔接。",
+                type = "toggle", name = "渊升空衔接", order = 8.6,
+                desc = "优先级模式下，首领战痛和触时长足够，疫病即将结束时留到渊升空再补。P7 另可衔接五层痛或安全的灭。引导开始即停止衔接。",
                 get = function() return LiuyueChrono:GetSpecConfig("shadowWeave") == true end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("shadowWeave", v) end,
             },
@@ -1610,7 +1633,7 @@ LiuyueChrono:RegisterRotation("shadow", {
             preferMindFlay = {
                 type = "toggle",
                 name = "回蓝增益持续时优先鞭笞",
-                desc = "回蓝增益剩余超过 3 秒时用鞭笞作单体填充。需要续回蓝或目标即将死亡时仍优先震爆。",
+                desc = "开启后回蓝增益剩余超过 3 秒时用鞭笞填充。嗜血或英勇与奏响战歌同时生效时，无论此项是否开启，可用鞭笞时都暂缓震爆。",
                 order = 8.5,
                 get = function() return LiuyueChrono:GetSpecConfig("preferMindFlay") == true end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("preferMindFlay", v) end,
@@ -1647,7 +1670,7 @@ LiuyueChrono:RegisterRotation("shadow", {
             useOpener = {
                 type = "toggle",
                 name = "暗牧起手序列",
-                desc = "进战按固定序列起手：心灵震爆→暗影魔→可用种族技能→触→灭→疫病→渊→痛→震爆→鞭笞收灭；关闭后不进起手、直接走常规优先级",
+                desc = "进战按固定序列起手：心灵震爆→暗影魔→可用种族技能→触→灭→疫病→渊→痛→震爆→鞭笞收灭。嗜血或英勇与奏响战歌重叠且鞭笞可用时跳过震爆。关闭后走常规优先级",
                 order = 5,
                 get = function() return LiuyueChrono:GetSpecConfig("useOpener") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useOpener", v) end,
