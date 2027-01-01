@@ -5,7 +5,7 @@ import hashlib,json,re
 root=Path(__file__).resolve().parents[1]
 out=root/'dist'
 out.mkdir(exist_ok=True)
-version='1.2.3'
+version='1.2.4'
 addons=['AzeUI','LiuyueChrono','LiuyueChrono_Review','LiuyueChrono_Gear','LiuyueChrono_Talents']
 def sources(name,extensions):
     entries={}
@@ -27,6 +27,8 @@ for addon in addons:
         if f.suffix=='.lua':
             assert not re.search(r'\b(?:loadstring|RunMacroText|CastSpellByName|CastSpellByID|SetBinding|SetCVar|SendChatMessage|SendAddonMessage|SetOverrideBindingClick|_0xDE)\s*\(',text),k
             assert 'SecureActionButtonTemplate' not in text,k
+    if addon=='LiuyueChrono_Review':
+        files={k:v for k,v in files.items() if v.suffix in {'.toc','.lua'}}
     packages.update(files)
 workshop=sources('workshop',{'.json','.html','.css','.js'})
 assert json.loads(workshop['workshop/manifest.json'].read_text('utf8'))['version']==version

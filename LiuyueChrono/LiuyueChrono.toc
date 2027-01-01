@@ -2,7 +2,7 @@
 ## Title: 小六月·时光
 ## Notes: 全职业手法提示、首领机制与社区扩展
 ## Author: 六月耶与社区贡献者
-## Version: 1.2.3
+## Version: 1.2.4
 ## Dependencies: AzeUI
 ## SavedVariables: LiuyueChronoCommunityDB
 ## SavedVariablesPerCharacter: LiuyueChronoCommunityCharDB

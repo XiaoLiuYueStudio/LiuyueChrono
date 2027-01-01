@@ -85,5 +85,5 @@ function Unholy.Priority(s)
         or area(s)
         or Core.DumpPower(s)
         or single(s)
-        or Core.Fallback(s)
+        or Core.Fallback(s, 3)    -- 邪冰多看一个公共冷却，给连续湮没留符文。
 end

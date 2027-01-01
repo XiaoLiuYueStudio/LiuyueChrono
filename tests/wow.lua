@@ -9,12 +9,14 @@ local mt={__index=function(_,k)
 end}
 function CreateFrame(kind,name,parent,template)
     assert(not (template or ""):find("Secure"))
-    local f=setmetatable({scripts={},events={},visible=true},mt)
+    local f=setmetatable({scripts={},events={},visible=true,parent=parent},mt)
     frames[#frames+1]=f
     if name then _G[name]=f end
     return f
 end
-function frameMethods:CreateTexture() return CreateFrame() end
+function frameMethods:CreateTexture() return CreateFrame(nil,nil,self) end
+function frameMethods:GetParent() return self.parent end
+function frameMethods:IsVisible() return self.visible end
 frameMethods.CreateFontString=frameMethods.CreateTexture
 function frameMethods:RegisterEvent(k) self.events[k]=true end
 function frameMethods:UnregisterEvent(k) self.events[k]=nil end
@@ -84,3 +86,6 @@ bit={band=fixed(0),bxor=fixed(0)}
 for word in ("UnitPower GetInventorySlotInfo GetNumTalents GetNumSpellTabs GetNumGroupMembers GetUnitSpeed GetComboPoints GetNumPartyMembers GetNumRaidMembers GetShapeshiftForm GetTotemTimeLeft GetPetHappiness GetSpellBonusDamage GetSpellCount GetItemCount GetTimePreciseSec GetNumSubgroupMembers GetRuneCount GetNumShapeshiftForms"):gmatch("%S+") do _G[word]=fixed(0) end
 for word in ("IsMounted IsResting UnitAffectingCombat UnitIsDeadOrGhost UnitIsDead IsInGroup IsInRaid IsInInstance IsStealthed IsInGuild IsUsableSpell InCombatLockdown UnitCanAttack UnitIsEnemy IsFlying IsFalling UnitIsGhost IsCurrentSpell IsAutoRepeatSpell UnitOnTaxi UnitIsPlayer UnitCanAssist UnitIsFriend IsSwimming IsEating IsSpellInRange IsInParty IsEquippedItem IsEquippedItemType IsSpellKnownOrOverridesKnown"):gmatch("%S+") do _G[word]=fixed(false) end
 for word in ("GetItemInfo GetItemSpell GetInventoryItemID GetInventoryItemTexture GetGlyphSocketInfo GetTalentInfo GetSpellSubtext GetTotemInfo UnitChannelInfo UnitCastingInfo UnitBuff UnitDebuff UnitAura UnitCreatureType GetWeaponEnchantInfo GetInstanceInfo UnitThreatSituation UnitDetailedThreatSituation GetRuneCooldown GetRuneType GetShapeshiftFormInfo GetPetActionInfo GetNetStats GetActionInfo GetSpecialization"):gmatch("%S+") do _G[word]=noop end
+
+time=fixed(1700000000)
+date=os.date

@@ -511,6 +511,8 @@ local function RefreshBuildState()
     talents.fsCost=hasFSGlyph and 32 or 40
     talents.tap=KnowsAny({ID.BloodTap})
     talents.pest=KnowsAny({ID.Pestilence})
+    local skills=LiuyueChrono.RotationSkills
+    talents.bloodStrike=KnowsAny({ID.BloodStrike}) or (skills and skills.Learned and skills.Learned("鲜血打击",ID.BloodStrike))
     talents.diseaseSeconds=IsPlayerSpell and (IsPlayerSpell(49562) and 21 or IsPlayerSpell(49036) and 18 or 15)
     talents.setCount=0
     if GetInventoryItemID then
@@ -1924,7 +1926,46 @@ function Core.RuneFiller(s, canSpendDeath)
         and (s.BRune>=2 or s.minDisease>10 or not s.pestCanRefresh) then return ID.BloodStrike end
 end
 
-function Core.Fallback(s)
+-- 仅填补原本要平砍的单体空档。血打会优先消费红符文，所以只处理血槽转出的死亡符文。
+function FN.CanBloodStrikeWithDeathRune(s, pairWait)
+    if s.BRune~=0 or s.DRune==0 or s.useAOE or s.AOECount>1 or not s.inMeleeRange
+        or not talents.bloodStrike or s.BloodStrikeCD>s.CastWindow or s.RunicPower>=s.RunePowerMax-10
+        or not s.pestCanRefresh or primaryPestPending or primaryPestMiss
+        or openerActive or midSeq or s.hasPoFBuff or s.protectDragon then return false end
+
+    -- 双病已扣掉当前公共冷却。下次传染至少要有一个完整的施法机会，手填阈值也要遵守。
+    local reserve = math.max(s.pestThreshold, 1.5+s.CastWindow)
+    if s.minDisease<=reserve or (s.erwAt and s.now-s.erwAt<6)
+        or (LastBloodTapTime>0 and s.now-LastBloodTapTime<1.5)
+        or (CS:GetBuff("player",ID.BloodTap,"HELPFUL|PLAYER") or 0)~=0 then return false end
+
+    local r = s.r
+    for slot=1,6 do
+        if r.cd[slot]>=999 then return false end
+    end
+    -- 两个血槽以外的符文不用来推算续病。冰或邪符文即将转好时，先等湮没。
+    local nextFrost = math.min(r.cd[3],r.cd[4])-s.GCD
+    if math.min(nextFrost, r.cd[5]-s.GCD, r.cd[6]-s.GCD)<=pairWait+s.CastWindow then return false end
+    if s.burstOK and s.autoUnbreakArmor and s.pofReady<=math.max(6,nextFrost) then return false end
+
+    local first = r.active[1] and r.kind[1]==4
+    local second = r.active[2] and r.kind[2]==4
+    if s.DRune==2 then
+        -- 两枚都用于湮没会断病时，只花一枚，另一枚留给传染。
+        return first and second and s.minDisease<7.5
+    end
+    if s.DRune~=1 or not (first or second) then return false end
+    local other = first and 2 or 1
+    local otherCD = first and s.Rune2CD or s.Rune1CD
+    if otherCD<=0 or otherCD+reserve>=s.minDisease then return false end
+    if r.kind[other]==4 then
+        -- 另一枚死亡符文很快就绪，或双死湮没后仍来得及续病，保留这一对。
+        return otherCD>pairWait+s.CastWindow and s.minDisease<otherCD+11.5
+    end
+    return r.kind[other]==1
+end
+
+function Core.Fallback(s, pairWait)
     -- 亡者复生：爆发窗内无宠/宠物已死 → 补个宝宝助兴
     if s.burstOK and not s.finish and (not UnitExists("pet") or UnitHealth("pet") == 0) and s.RaiseDeadCD <= s.CastWindow then
         return ID.RaiseDead
@@ -1947,7 +1988,7 @@ function Core.Fallback(s)
     -- 号角：所有基础符文都将好(>0.5秒)时吹号角填 GCD/攒符能
     if FN.AllBaseRunesBeyond(0.5, s.r) and s.WinterHornCD <= s.CastWindow then return ID.WinterHorn end
 
-    -- 兜底
+    if FN.CanBloodStrikeWithDeathRune(s, pairWait) then return ID.BloodStrike end
     return ID.StartAttack
 end
 

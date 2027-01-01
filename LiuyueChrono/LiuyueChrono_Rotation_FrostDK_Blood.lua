@@ -57,5 +57,5 @@ function Blood.Priority(s)
         or area(s)
         or Core.DumpPower(s)
         or single(s)
-        or Core.Fallback(s)
+        or Core.Fallback(s, 1.5)  -- 血冰等一个公共冷却，优先保住下一次传染。
 end
