@@ -28,10 +28,7 @@ local DefaultConfig = {
     keybind2 = "",
     -- 其它通用开关
     enableVoiceAlert = true,
-    -- 宠物姿态条开关（2026-10-28 用户加，仅猎人/术士生效）：全局共享单个姿态面板，故走通用配置。
     -- true=显示姿态条并按 petStance 配置改写宠物指令（现状）；false=隐藏姿态条、强制 smart 智能态
-    -- （宏原样 pass-through、宝宝随猎人正常攻击=宠物控制器加入前的原始默认行为），并停用姿态对抢侦测。
-    showPetStanceBar = true,
     -- 动态施法队列窗口：按专精自动写 SpellQueueWindow（法系400/猎人250/近战180/猫150）
     autoSpellQueue = true,
     -- 省资源模式已移除（2026-08-31）：建池大卡已由延迟启动+时间切片根治；

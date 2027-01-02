@@ -537,7 +537,7 @@ LiuyueChrono:RegisterRotation("affliction", {
             petStance = {
                 type = "select",
                 name = "宠物姿态",
-                desc = "智能（默认）：完全不改写输出宏，宠物指令按循环原样执行（宝宝随猎人正常攻击、自动放技能），即宠物控制器加入前的原始行为，最省心也最安全；主动：宠物（地狱猎犬/小鬼等）随猎人攻击而攻击（点击不立即扑目标）；被动：宠物不主动攻击（姿态设为被动，宏内 /petattack 改写为 /petpassive）；跟随：宠物跟随你不攻击；手动：插件完全不干预宠物（输出宏剥离全部 /petattack、/petautocast 等宠物指令），姿态与攻击全由你自己控制。被动/跟随只停自动攻击，玩家输出技能照常。战斗中可点独立「宠物姿态」面板的智/主/被/跟/手按钮即时切换（面板可拖拽）；此处下拉修改脱战后生效",
+                desc = "选择宠物姿态以调整提示。请自行控制宠物攻击、跟随和自动施法。",
                 order = 9,
                 width = "normal",
                 values = { smart = "智能", aggressive = "主动", passive = "被动", follow = "跟随", manual = "手动" },

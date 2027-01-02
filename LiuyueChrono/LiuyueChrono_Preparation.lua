@@ -442,12 +442,11 @@ local function dragon(plan,left)
     local bm=plan=="beast_mastery"
     if not cfg(bm and "enableSmartAspect" or "enableAutoViper",true) then return end
     local seconds=bm and tonumber(cfg("bmPullAspect",5)) or L.Hunter.PullAspectTime()
-    if left>0 and seconds and seconds>0 and left<=seconds and not buff(61847)
-        and (not bm or cfg("autoDragonhawk",true)) then return ready(61847,plan) end
+    if left>0 and seconds and seconds>0 and left<=seconds and not buff(61847) then return ready(61847,plan) end
     local low=tonumber(cfg("hunterOocMana",0)) or 0
     if left==0 and low>0 then
         if not buff(34074) and L.Util.ManaPercent()<=low then return ready(34074,plan) end
-        if buff(34074) and L.Util.ManaPercent()>=math.min(100,low+10) and (not bm or cfg("autoDragonhawk",true)) then
+        if buff(34074) and L.Util.ManaPercent()>=math.min(100,low+10) then
             return ready(61847,plan)
         end
     end
@@ -569,11 +568,22 @@ end
 local function checkOn(plan)
     return cfg("prepCheck",true) and class~="WARRIOR" and not L.Registry.IsHealerPlan(plan)
 end
+-- 独立准备动作，不能附加攻击、召宠或输出宏。按键时再次核对宠物和倒数。
+local passiveSeat = -6100014
+local function passiveDue(plan,wa)
+    if plan~="beast_mastery" or wa or not cfg("bmPassiveOOC",false)
+        or not cfg("prepCheck",true) or cfg("petStance","smart")~="smart"
+        or not UnitExists("pet") or UnitIsDeadOrGhost("pet") or UnitAffectingCombat("pet")
+        or (P.skip[passiveSeat] or 0)>GetTime() or paused() or busy() or pull()>0 then return false end
+    local mode=L.ActualPetStance()
+    return mode~=nil and mode~="passive"
+end
 local function before(plan,wa)
     if UnitAffectingCombat("player") then return end
     local healer=L.Registry.IsHealerPlan(plan)
     local target=hostile()
     local guard=target and P:Mode()~="off" and P:Boss()
+    if class=="HUNTER" and passiveDue(plan,wa) then return passiveSeat end
     if not guard and target and not wa then return end
     if paused() then return -761 end
     if not guard and target then return end
@@ -592,6 +602,7 @@ local function before(plan,wa)
             if id then return id end
         end
         if waitArmy then return -761 end
+        if plan=="beast_mastery" and not wa and not cfg("bmPrepull",true) then return -761 end
         if guard and not wa then
             if class=="HUNTER" then
                 scanAuras()
@@ -612,6 +623,7 @@ local function before(plan,wa)
     return -761
 end
 if class=="HUNTER" then
+    add(passiveSeat,"宠物被动","/petpassive [nocombat,pet]")[4]="Interface\\Icons\\Ability_Seal"
     add(-6100011,"爆炸陷阱","/cast [@cursor] 陷阱发射器：爆炸陷阱",425777).precast=true
     add(-6100012,"爆炸陷阱","/cast 陷阱发射器：爆炸陷阱",425777).precast=true
     add(-6100013,"误导","/cast [@focus,help,nodead][@targettarget,help,nodead] 误导",34477).pullOnly=true
@@ -669,6 +681,8 @@ function P:Permit(a,plan,wa)
     if UnitAffectingCombat("player") then return not a.prep end
     if id==-761 and a[3]=="#showtooltip" then return true end
     if paused() then return false end
+    if plan=="beast_mastery" and not wa and not cfg("bmPrepull",true)
+        and pull()>0 and not potion(id) then return false end
     if a.prep and self.bySeat[id]==a then
         if busy() or (self.skip[id] or 0)>GetTime() then return false end
         if a.precast and (self:Mode()~="timed" or not self:Boss() or pull()<=0 or wa) then return false end
@@ -697,6 +711,7 @@ function P:StillValid(a,plan,wa)
     if a.deadline then
         if left<=0 or math.abs(a.deadline-GetTime()-left)>0.15 then return false end
     elseif left>0 then return false end
+    if a[1]==passiveSeat then return passiveDue(plan,wa) end
     if a.hand or a.prepItem then
         if not cfg("prepCheck",true) then return false end
         return maintenance(plan,L.Registry.IsHealerPlan(plan),left)==a[1]

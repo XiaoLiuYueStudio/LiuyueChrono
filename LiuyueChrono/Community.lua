@@ -73,6 +73,11 @@ local function describe(plan, action)
     if prep then return prep.displayLabel,prep.prepItem and GetItemIcon and GetItemIcon(prep.prepItem) or (prep.displaySpell and GetSpellTexture(prep.displaySpell)) end
     if action==-761 and not UnitAffectingCombat("player") then return "" end
     if not action then return "等待" end
+    if (action==-114 or action==9300001) and (plan=="beast_mastery" or plan=="marksmanship" or plan=="survival") then
+        local id,name=L.Hunter.RacialSpell()
+        if id then return name,GetSpellTexture(id) end
+        return "等待"
+    end
     if labels[action] then return labels[action] end
     local rotation = L.Rotations[plan]
     if rotation and rotation.GroupActions and type(action)=="number" and action<=-9101 and action>=-9144 then
@@ -113,6 +118,7 @@ local function describe(plan, action)
         if a[1] == action and type(a[3]) == "string" then
             if a[2] == "item" then return a[3] end
             if L.TargetPolicy and L.TargetPolicy:ChangesEnemyTarget(a) then return "请检查目标" end
+            if rotation.meta.class=="HUNTER" and a.displayLabel then return a.displayLabel,a[4] end
             local text = a[3]:gsub("@NL@", "\n")
             if a[2] == "macro" then text = L.RotationSkills.FilterEquipmentAndRace(text) end
             local best, icon
@@ -318,6 +324,25 @@ local function buildRaidPanel()
             choice("hunterViperEnter",{"5","8","10","12","15","22"},{5,8,10,12,15,22},6)
             choice("hunterViperExit",{"30","35","40","45","55","65"},{30,35,40,45,55,65},5)
 
+            entries[#entries+1]={name="种族技能",values={"随爆发","冷却即用","手动"},
+                get=function()
+                    local mode=L.Hunter.RacialMode()
+                    return not mode and 3 or mode=="cd" and 2 or 1
+                end,
+                set=function(_,v)
+                    L:SetConfig("auxRacial",v~=3)
+                    if v~=3 then
+                        L:SetConfig("auxRacialMode",v==2 and "cd" or "burst")
+                        if L.Racial then L.Racial.CFG().mode="smart" end
+                    end
+                end}
+            if plan=="beast_mastery" then
+                for _,key in ipairs({"autoBossBurst","autoRacialBurst","enableSmartAspect","autoDragonhawk","bmPrepull","bmPetAssist","bmPassiveOOC","wildCallMode"}) do
+                    entries[#entries+1]=opts[key]
+                end
+            else
+                for _,key in ipairs({"enableAutoBurst","enableAutoViper","hunterDance"}) do entries[#entries+1]=opts[key] end
+            end
             choice("hunterMisdirectionTarget",{"自动","焦点","坦克","宠物"},{"auto","focus","tank","pet"},1)
             if plan=="survival" then choice("hunterAimedMode",{"自动","优先瞄准","只用多重","仅移动瞄准","仅站定瞄准"},{"always","prefer","off","moving","stationary"},1) end
         end
@@ -435,7 +460,7 @@ local function label(parent,x,y,w,h)
 end
 local function build()
     window=AzeUI:Panel("LiuyueChronoWindow",520,340)
-    window.title:SetText("小六月 · 时光    1.2.5")
+    window.title:SetText("小六月 · 时光    1.2.6")
     window:SetClampedToScreen(true)
     local function button(x,w,cb)
         local b=AzeUI:Button(window,"","normal",w,26)
@@ -497,7 +522,7 @@ L:RegisterEvent("PLAYER_LOGIN",function()
     SLASH_LIUYUECHRONO1="/lyc"
     SlashCmdList.LIUYUECHRONO=function(msg)
         if msg=="status" then
-            L:Print(lastProblem or ("v1.2.5 · "..tostring(current.plan)))
+            L:Print(lastProblem or ("v1.2.6 · "..tostring(current.plan)))
             for id,why in pairs(faults) do L:Print(id.." "..why) end
         else window:SetShown(not window:IsShown()) end
     end

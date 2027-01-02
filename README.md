@@ -1,13 +1,13 @@
 # 小六月 · 时光
 
-**LiuyueChrono 1.2.5** 是面向魔兽世界时光服的免费手法提示与个人复盘插件。游戏内显示技能建议，玩家自行选择目标、施法和使用装备。扩展可以提供职业提醒、首领提示和独立信息页。
+**LiuyueChrono 1.2.6** 是面向魔兽世界时光服的免费手法提示与个人复盘插件。游戏内显示技能建议，玩家自行选择目标、施法和使用装备。扩展可以提供职业提醒、首领提示和独立信息页。
 
 [下载发布版](https://github.com/XiaoLiuYueStudio/LiuyueChrono/releases) · [编写扩展](docs/SDK.md) · [参与维护](CONTRIBUTING.md) · [版本变化](CHANGELOG.md)
 
 ## 安装
 
 1. 退出游戏。将旧版同名目录和个人设置备份到游戏目录外，移走旧版同名插件，避免混装。
-2. 解压 `LiuyueChrono-1.2.5.zip` 到时光服 `Interface/AddOns`。确认可以直接看到 `LiuyueChrono/LiuyueChrono.toc` 和 `AzeUI/AzeUI.toc`。
+2. 解压 `LiuyueChrono-1.2.6.zip` 到时光服 `Interface/AddOns`。确认可以直接看到 `LiuyueChrono/LiuyueChrono.toc` 和 `AzeUI/AzeUI.toc`。
 3. 在角色选择画面启用 AzeUI 和小六月。天赋、装备与复盘三个模块按需开启。本版配置独立保存。
 
 | 操作 | 用法 |
@@ -22,7 +22,7 @@
 
 ## 从一个小改动开始
 
-下载 `chrono-studio-1.2.5.zip` 解压后打开 `index.html`。选择职业、血量和首领，填写提示语，下载生成的扩展。安装验证通过后可把它放进 `examples/` 发起 PR。这个应用使用艾泽工坊应用包规范，不需要账号即可离线运行。
+下载 `chrono-studio-1.2.6.zip` 解压后打开 `index.html`。选择职业、血量和首领，填写提示语，下载生成的扩展。安装验证通过后可把它放进 `examples/` 发起 PR。这个应用使用艾泽工坊应用包规范，不需要账号即可离线运行。
 
 熟悉代码的开发者可以用 Node.js 运行以下命令创建同样的插件目录。
 
@@ -32,6 +32,6 @@ node tools/new-addon.cjs my_guard PRIEST 35 "血量较低，注意自保" 658
 
 ## 范围和许可
 
-社区版包含 10 个职业、37 个方案、首领判断、天赋对照、装备检查、游戏内复盘、AzeUI 和开发工具。它与旧版有功能差异，详见 [1.2.5 更新说明](CHANGELOG.md) 和 [来源说明](docs/SOURCES.md)。模拟测试不能替代实际副本验证，建议先在训练假人上测试。
+社区版包含 10 个职业、37 个方案、首领判断、天赋对照、装备检查、游戏内复盘、AzeUI 和开发工具。它与旧版有功能差异，详见 [1.2.6 更新说明](CHANGELOG.md) 和 [来源说明](docs/SOURCES.md)。模拟测试不能替代实际副本验证，建议先在训练假人上测试。
 
 本项目长期免费提供，源码按 [GPL-3.0-only](LICENSE) 开放，欢迎修改和再分发。独立社区项目，未获游戏运营方认证。请遵守适用的游戏规则。

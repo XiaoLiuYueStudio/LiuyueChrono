@@ -36,7 +36,7 @@ local S = {
     AutoShot     = 75,       -- 自动射击
     TrapLauncher = 425777,   -- 陷阱发射器：爆炸陷阱（宏席位）
     PetMacro     = 883,      -- 宠物宏（召唤）
-    BurstMacro   = -100,     -- 种族+饰品+野性呼唤宏
+    BurstMacro   = -100,     -- 饰品+野性呼唤宏
     GCD          = 61304,
 }
 
@@ -96,24 +96,14 @@ end)
 -- 主动饰品就绪（槽位有可用法术且CD就绪；触发型/被动型无使用法术直接跳过，
 -- 与冰法 IsUseTrinketReady 同款：被动饰品冷却API恒返0，不探针会误判就绪）
 local function IsUseTrinketReady()
+    if LiuyueChrono.IsTrinketEnabled and not LiuyueChrono:IsTrinketEnabled() then return false end
     for _, slot in ipairs({ 13, 14 }) do
         local itemID = GetInventoryItemID("player", slot)
-        if itemID and GetItemSpell(itemID) then
+        if itemID and not (LiuyueChrono.Trinkets and LiuyueChrono.Trinkets.IsPassive and LiuyueChrono.Trinkets:IsPassive(itemID)) and GetItemSpell(itemID) then
             local start, duration = GetInventoryItemCooldown("player", slot)
             if start and (start == 0 or (duration and start + duration <= GetTime())) then
                 return true
             end
-        end
-    end
-    return false
-end
-
--- 种族爆发就绪（石像形态/狂暴/血性狂怒，已学且CD转好）
-local RACIAL_IDS = { 20594, 26297, 20572 }
-local function RacialBurstReady()
-    for _, id in ipairs(RACIAL_IDS) do
-        if IsSpellKnown(id) and (CS:GetSpellCD(id) or 999) <= 0 then
-            return true
         end
     end
     return false
@@ -225,15 +215,18 @@ local function GetNextSpell()
     local rapidCD = Hunter.Cooldown(S.RapidFire)
     local rapidBuff = CS:GetBuff("player", S.RapidFire, "HELPFUL")
     local petAlive = UnitExists("pet") and not UnitIsDead("pet")
+    local rapidReady = burst and not (needSting and stingPending) and rapidCD <= win
+        and rapidBuff == 0 and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.RapidFire)
+        and Hunter.Ready(S.RapidFire, gcd, win)
+    local racial = Hunter.RacialAction(burst, isBoss, ttd, rapidReady)
+    if racial then return racial end
     if burst then
-        if not (needSting and stingPending) and rapidCD <= win
-            and rapidBuff == 0 and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.RapidFire)
-            and Hunter.Ready(S.RapidFire, gcd, win) then return S.RapidFire end
+        if rapidReady then return S.RapidFire end
         local knowsWildcall = IsSpellKnown and IsSpellKnown(S.CallOfWild, true)
         local wildcallReady = petAlive and knowsWildcall
             and (wildcallTime == 0 or GetTime() - wildcallTime >= WILDCALL_LATCH)
         if wildcallReady or (GetTime() - burstMacroAt > 1.5
-            and (RacialBurstReady() or (LiuyueChrono:IsTrinketEnabled() and IsUseTrinketReady()))) then
+            and LiuyueChrono:IsTrinketEnabled() and IsUseTrinketReady()) then
             burstMacroAt = GetTime()
             if wildcallReady then wildcallTime = burstMacroAt end
             return S.BurstMacro
@@ -312,7 +305,7 @@ local MARKSMANSHIP_ACTIONS = {
     {75, "macro", "/startattack\n/cast !自动射击\n/petattack [combat]"},
     {425777, "macro", "/startattack\n/cast [@cursor] 陷阱发射器：爆炸陷阱\n/use [@cursor,combat,group:raid] 萨隆邪铁炸弹"},
     {3045, "macro", "/startattack\n/use 10\n/cast 急速射击"},
-    {-100, "macro", "/startattack\n/cast 狮心(种族特长)\n/cast 石像形态(种族特长)\n/cast 血性狂怒(种族特长)\n/cast 狂暴(种族特长)\n/cast 野性呼唤\n/use 13\n/use 14"},
+    {-100, "macro", "/startattack\n/cast 野性呼唤\n/use 13\n/use 14"},
     {-112,    "item",  10},
     {883, "macro", "/cast [nopet] 召唤宠物"},
 }
@@ -395,7 +388,7 @@ LiuyueChrono:RegisterRotation("marksmanship", {
             enableAutoBurst = {
                 type = "toggle",
                 name = "自动爆发",
-                desc = "Boss战自动急速射击宏（手套）+种族/饰品/野性呼唤宏+杀戮命令+准备就绪",
+                desc = "首领战自动急速射击、手套、饰品、野性呼唤、杀戮命令和准备就绪。种族技能按公共设置独立使用。",
                 order = 4,
                 get = function() return LiuyueChrono:GetSpecConfig("enableAutoBurst") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("enableAutoBurst", v) end,
@@ -433,7 +426,7 @@ LiuyueChrono:RegisterRotation("marksmanship", {
             petStance = {
                 type = "select",
                 name = "宠物姿态",
-                desc = "智能（默认）：完全不改写输出宏，宠物指令按循环原样执行（宝宝随猎人正常攻击、自动放技能），即宠物控制器加入前的原始行为，最省心也最安全；主动：宠物随猎人攻击而攻击（点击不立即扑目标）；被动：宠物不主动攻击（姿态设为被动，宏内 /petattack 改写为 /petpassive）；跟随：宠物跟随你不攻击；手动：插件完全不干预宠物（输出宏剥离全部 /petattack、/petautocast 等宠物指令），姿态与攻击全由你自己控制。被动/跟随只停自动攻击，杀戮命令等玩家技能照常。战斗中可点独立「宠物姿态」面板的智/主/被/跟/手按钮即时切换（面板可拖拽）；此处下拉修改脱战后生效",
+                desc = "智能沿用循环的宠物指令。主动优先指挥宠物攻击。手动保留玩家对宠物攻击、跟随和自动施法的控制。被动和跟随将输出宏中的宠物攻击改为对应指令，角色照常输出。战斗中修改将在脱战后生效。",
                 order = 9,
                 width = "normal",
                 values = { smart = "智能", aggressive = "主动", passive = "被动", follow = "跟随", manual = "手动" },
@@ -441,9 +434,6 @@ LiuyueChrono:RegisterRotation("marksmanship", {
                 get = function() return LiuyueChrono:GetSpecConfig("petStance") or "smart" end,
                 set = function(_, v)
                     LiuyueChrono:SetSpecConfig("petStance", v)
-                    if LiuyueChrono.RotationButton and LiuyueChrono.RotationButton.RequestMacroReinject then
-                        LiuyueChrono.RotationButton.RequestMacroReinject()
-                    end
                 end,
             },
         }, "always")

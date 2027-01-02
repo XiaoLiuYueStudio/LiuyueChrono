@@ -3,7 +3,7 @@
 -- ------------------------------------------------------------
 -- 本文件为完整实现（主逻辑约 1932 行）
 -- 涵盖所有子系统（雄鹰快照计时、饰品分类、爆发源错峰、蝰蛇舞
--- 5 态状态机、蝰蛇钉刺吸蓝、野性呼唤三模式、宠物召唤/复活/治疗、TTD 分级门控、
+-- 5 态状态机、蝰蛇钉刺吸蓝、野性呼唤四模式、宠物召唤/复活/治疗、TTD 分级门控、
 -- 目标丢失重取）都保留内部命名（v07~v38 状态表、f05~f89 辅助函数），
 -- 便于统一维护与排查。
 --
@@ -183,7 +183,7 @@ local function RefreshConfig()
     v07.AutoRacialBurst = f03("autoRacialBurst", true)
     v07.Trinket13Type = f04("trinket13Type", 1, 1, 4)
     v07.Trinket14Type = f04("trinket14Type", 1, 1, 4)
-    v07.WildCallMode = f04("wildCallMode", 2, 1, 3)
+    v07.WildCallMode = f04("wildCallMode", 2, 1, 4)
     v07.WildCallMinTTD = f04("wildCallMinTTD", 20, 5, 60)
     v07.AutoBossBurst = f03("autoBossBurst", true)
     v07.BossBurstDelay = f04("bossBurstDelay", 4, 0, 10)
@@ -284,12 +284,46 @@ local function f09(id, delay)
     state.retryAfter = GetTime() + delay
 end
 
+-- 地面技能实际能按的时间取决于公冷和当前读条，不能把扣掉公冷后的零当成现在可放。
+local function groundLock(gcd)
+    local base = gcd or f06(v08.GCD)
+    if base > 2 then base = 0 end -- 未知公共冷却的兼容返回值
+    return Util.GCDCover(base)
+end
+
 local function f0a(id, reason)
     if not id then return end
     local now = GetTime()
-    if v0d[id] then
-        local delay = id == v08.Misdirection and 6 or (id == v08.Porcupine and 0.65 or 1.25)
-        f09(id, delay)
+    if id == v08.HawkShot then
+        -- 提前按键和同一次施法的两种事件不累计。连续三次失败才让出一轮。
+        local state, guid = f08(id), UnitGUID("target")
+        if not guid or f06(v08.GCD) > v06 then return end
+        if state.guid ~= guid or not state.last or now - state.last > 1.5 then
+            state.guid, state.failures, state.retryAfter = guid, 0, 0
+        elseif state.retryAfter > now or now - state.last < 0.10 then return end
+        state.failures, state.last = state.failures + 1, now
+        if state.failures >= 3 then
+            state.retryAfter, state.failures = now + 1.2, 0
+        end
+        return
+    end
+    if id == v08.ExplosiveTrapLauncher or id == v08.Porcupine then
+        local state = f08(id)
+        -- 同一次拒绝可能同时收到 UNIT 与战斗日志。提前按键不应让出下一次可用的 GCD。
+        if state.retryAfter > now or (state.lastFail and now - state.lastFail < 0.12) then return end
+        state.lastFail = now
+        if groundLock() > 0.01 then return end
+        if id == v08.ExplosiveTrapLauncher then
+            local cd = Hunter.TrapCooldown(0)
+            if cd > 0.01 then return end
+            if not state.lastMiss or now - state.lastMiss > 1.5 then state.failures = 0 end
+            state.lastMiss, state.failures = now, (state.failures or 0) + 1
+            f09(id, state.failures == 1 and 0.20 or 1.25)
+            return
+        end
+        f09(id, 0.65)
+    elseif id == v08.Misdirection then
+        f09(id, 6)
     end
     local guid = UnitGUID("target") or ""
     if v0c.lastSpellID == id and v0c.targetGUID == guid and now - v0c.lastAt < 0.08 then
@@ -311,11 +345,13 @@ end
 
 local function f0b(id)
     if not id then return end
+    if id == v08.HawkShot then v0e[id] = nil end
     if v0d[id] then
         local state = f08(id)
         state.offeredAt = 0
         state.retryAfter = id == v08.Misdirection and GetTime() + 2 or 0
         state.failures, state.reserveUntil = nil, nil
+        state.lastFail, state.lastMiss, state.holdAt = nil, nil, nil
     end
     if v0c.lastSpellID == id then
         v0c.lastSpellID = 0; v0c.lastReason = ""; v0c.lastAt = 0
@@ -324,6 +360,10 @@ local function f0b(id)
 end
 
 local function f0c(id)
+    if id == v08.HawkShot then
+        local state = v0e[id]
+        return state and state.guid == UnitGUID("target") and state.retryAfter > GetTime()
+    end
     return v0c.lastSpellID == id and v0c.retryAfter > GetTime()
 end
 
@@ -843,10 +883,14 @@ local function f45()
     local start, duration, enabled = GetSpellCooldown(v08.HawkShot)
     start = tonumber(start) or 0
     duration = tonumber(duration) or 0
-    if enabled == 0 or start <= 0 or duration <= 2.0 then return end
-    if v20.lastCooldownStart > 0 and math.abs(start - v20.lastCooldownStart) < 0.10 then return end
-    v20.lastCooldownStart = start
-    f40(start, true)
+    if enabled == 0 then return 999 end
+    if start <= 0 or duration <= 2.0 then return end
+    if v20.lastCooldownStart <= 0 or math.abs(start - v20.lastCooldownStart) >= 0.10 then
+        v20.lastCooldownStart = start
+        f40(start, true)
+        f0b(v08.HawkShot)
+    end
+    return math.max(0, start + duration - GetTime())
 end
 
 local function f46(now)
@@ -871,7 +915,8 @@ local function f48(now)
 end
 
 local function f49()
-    return math.max(f3e() + 0.12, (v07.HawkLead or 0) - f3a())
+    -- 给下一次按键和客户端反馈留出余量，避免旧鹰在下一发落地前消失。
+    return math.max(f3e() + 0.12 + math.min(0.4, math.max(0.25, v06)), (v07.HawkLead or 0) - f3a())
 end
 
 local function f4a()
@@ -923,24 +968,14 @@ local function f4d(hawkReady)
 end
 
 -- ============================================================
--- 种族爆发源（v12/v13）
--- ============================================================
-local _, PLAYER_RACE = UnitRace("player")
-local v12 = {
-    Troll = { id = 26297, kind = "haste" },
-    Orc = { id = 20572, kind = "normal" },
-}
-local v13 = v12[PLAYER_RACE]
-
--- ============================================================
--- 野性呼唤三模式（f4e~f52 + v24 CLEU 闩锁）
+-- 野性呼唤四模式（f4e~f52 + v24 CLEU 闩锁）
 -- 时光服 53434 CD API 不可靠：同样靠 205 秒成功时间戳闩锁（v24.lastSuccessAt），与本服一致
 -- ============================================================
 local function f4e(spellID, fallback)
     if type(GetPetActionInfo) ~= "function" then return nil end
     local wanted = f05(spellID, fallback)
     for slot = 1, 10 do
-        local name, _, _, isToken = GetPetActionInfo(slot)
+        local name, isToken = LiuyueChrono.PetActionState(slot)
         if isToken and name and _G and _G[name] then name = _G[name] end
         if name == wanted or name == fallback then return slot end
     end
@@ -1088,7 +1123,7 @@ local function f57(slot)
     local cache = EquipmentCache[slot]
     local override = (slot == 13 or slot == 14) and f56(slot) or 1
     local cacheKey = link .. ":" .. tostring(override)
-    if cache and cache.key == cacheKey then return cache.kind end
+    if cache and cache.key == cacheKey and (not cache.retry or GetTime()<cache.retry) then return cache.kind end
     local kind
     if slot == 10 then
         kind = "haste"
@@ -1100,6 +1135,10 @@ local function f57(slot)
             if type(GetInventoryItemID) == "function" then itemID = GetInventoryItemID("player", slot) end
             if not itemID then itemID = tonumber(link:match("item:(%-?%d+)")) end
             local spellName, spellID
+            if (LiuyueChrono.Trinkets and LiuyueChrono.Trinkets.IsPassive and LiuyueChrono.Trinkets:IsPassive(itemID)) then
+                EquipmentCache[slot] = { key = cacheKey }
+                return nil
+            end
             if itemID and type(GetItemSpell) == "function" then spellName, spellID = GetItemSpell(itemID) end
             local useText = f54(slot)
             if spellName or spellID or useText ~= "" then
@@ -1109,7 +1148,7 @@ local function f57(slot)
             end
         end
     end
-    EquipmentCache[slot] = { key = cacheKey, kind = kind }
+    EquipmentCache[slot] = { key = cacheKey, kind = kind, retry = not kind and override~=4 and GetTime()+2 or nil }
     return kind
 end
 
@@ -1122,6 +1161,8 @@ local function f58()
 end
 
 local function f59(slot, wantedKind)
+    if slot==10 and LiuyueChrono.IsGlovesEnabled and not LiuyueChrono:IsGlovesEnabled() then return false end
+    if slot~=10 and LiuyueChrono.IsTrinketEnabled and not LiuyueChrono:IsTrinketEnabled(slot) then return false end
     local kind = f57(slot)
     if not kind then return false end
     if wantedKind == "haste" and kind ~= "haste" then return false end
@@ -1131,13 +1172,6 @@ local function f59(slot, wantedKind)
     startTime = tonumber(startTime) or 0
     duration = tonumber(duration) or 0
     return startTime == 0 or duration == 0 or startTime + duration - GetTime() <= v06
-end
-
-local function f5a(kind, gcd)
-    if not v07.AutoRacialBurst or not v13 or v13.kind ~= kind then return nil end
-    local id = v13.id
-    if Util.SpellName(id) and f07(id, gcd) <= v06 and f0d(id) then return id end
-    return nil
 end
 
 local function f5b()
@@ -1225,9 +1259,8 @@ end
 -- 爆发决策 f61（种族/饰品13/14/手套10/急速 错峰，带急速重叠与末轮强制）
 -- 返回 sourceKey, hasteSlot；Rotation 把 sourceKey 映射到独立爆发席位
 -- ============================================================
-local function SnapshotSource(gcd, burstWorth)
+local function SnapshotSource(burstWorth)
     if not burstWorth then return end
-    if f5a("normal", gcd) then return "racial" end
     if v07.AutoTrinkets and LiuyueChrono:IsTrinketEnabled() then
         local slot = f5f("normal")
         if slot then return f60(slot) end
@@ -1239,7 +1272,7 @@ local function f61(gcd, allowCooldowns, ttd, confident, snapshotOnly, finishing)
     if not allowCooldowns then return nil, 0 end
     local burstWorth = finishing or f5e(ttd, confident, v07.BurstItemsMinTTD)
     local gloveWorth = finishing or f5e(ttd, confident, 6)
-    local source = SnapshotSource(gcd, burstWorth)
+    local source = SnapshotSource(burstWorth)
     if source or snapshotOnly then return source, 0 end
     local finalWindow = confident and ttd <= v07.HasteFinalWindow
     local hasteRemaining = f89()
@@ -1252,10 +1285,14 @@ local function f61(gcd, allowCooldowns, ttd, confident, snapshotOnly, finishing)
     local rapidAllowed = not v07.RapidFireFirstOnly or not v21.usedThisCombat
     if v07.AutoRapidFire and rapidAllowed
         and (finishing or f5e(ttd, confident, v07.RapidFireMinTTD))
-        and BMPlan.Ready(v08.RapidFire, gcd) then
+        and BMPlan.Ready(v08.RapidFire, gcd) and BMPlan.RapidWindow(finishing) then
         return "rapid", 0
     end
-    if burstWorth and f5a("haste", gcd) then return "racial", 0 end
+    -- 巨魔随爆发保留急速错峰，优先手套和急速射击。卡 CD 已由前面的独立窗口处理。
+    if burstWorth and v07.AutoBossBurst and v07.AutoRacialBurst and select(2, UnitRace("player")) == "Troll" then
+        local mode = Hunter.RacialMode()
+        if mode and mode ~= "cd" and Hunter.RacialReady(SEAT.RacialBurst) then return "racial", 0 end
+    end
     if burstWorth and v07.AutoTrinkets and LiuyueChrono:IsTrinketEnabled() then
         local slot = f5f("haste")
         if slot then return f60(slot), slot end
@@ -1600,31 +1637,29 @@ end
 -- 只在必要时使用一次独立按键。没有回执也会及时恢复猎人输出。
 do
     local offers = {}
-    function BMPlan.Offer(id, now, retry, key)
+    function BMPlan.Offer(id, now, retry, key, duration)
         local o = offers[id]
         if not o then o = {}; offers[id] = o end
         if o.key ~= key or not o.next or now >= o.next then
-            o.key, o.untilAt, o.next = key, now + 0.2, now + retry
+            o.key, o.untilAt, o.next = key, now + (duration or 0.2), now + retry
         end
         if now < o.untilAt then return id end
     end
 
     local excluded = {["碎石"]=true, ["萨隆邪铁蒸汽"]=true, ["重压触须"]=true, ["灵魂戒卫"]=true}
-    function BMPlan.PetMode()
-        return LiuyueChrono:GetConfig("showPetStanceBar") ~= false and f01("petStance") or "smart"
-    end
-    function BMPlan.PetTargetOK()
-        if not f17("target") or not UnitAffectingCombat("target") or excluded[UnitName("target")]
+    function BMPlan.PetTargetOK(engagedGUID)
+        if not f17("target") or (not UnitAffectingCombat("target") and not engagedGUID) or excluded[UnitName("target")]
             or Hunter.CleaveBlocked("target") or Hunter.InRange("稳固射击","target") == false then return false end
         local policy = LiuyueChrono.TargetPolicy
-        if policy and policy.HunterPetAllowed then return policy:HunterPetAllowed("target") end
+        if policy and policy.HunterPetAllowed then return policy:HunterPetAllowed("target", engagedGUID) end
         return CS:GetDebuff("target", 118, "HARMFUL") == 0
     end
     function BMPlan.PetAction(now, combat, mode)
         local guid = UnitGUID("pet")
-        if BMPlan.wildSlot then
+        if BMPlan.wildSlot and v07.WildCallMode ~= 4 then
             local can, enabled = GetSpellAutocast(bite.wild, PET_BOOK)
             local allow = v07.WildCallMode == 1 and v07.AutoBossBurst and combat
+                and LiuyueChrono.RotationSkills.Allowed("beast_mastery", v08.WildCall)
                 and mode ~= "passive" and mode ~= "follow" and BMPlan.PetTargetOK()
                 and Hunter.BurstAllowed(LiuyueChrono.APL:IsTargetBossUnit(), false)
                 and not BMPlan.ControlWindow(BMPlan.Scene())
@@ -1645,10 +1680,10 @@ do
             end
             return
         end
-        if not GetPetActionInfo or mode == "passive" or mode == "follow" then return end
+        if not GetPetActionInfo or not f03("bmPetAssist", true)
+            or mode == "passive" or mode == "follow" then return end
         local same = UnitIsUnit("pettarget","target") and f17("pettarget")
-        local cmd, _, _, _, active = GetPetActionInfo(1)
-        if same and not (cmd == "PET_ACTION_ATTACK" and f18(active) == false) then
+        if same and Hunter.PetAttacking() ~= false then
             offers[SEAT.PetAttack] = nil
             return
         end
@@ -1810,13 +1845,17 @@ end
 -- 首轮只看玩家远程攻强。用实战触发值代替装备白名单，换目标不重开等待。
 function BMPlan.Reset()
     BMPlan.firstDirectShotDone = false
+    BMPlan.rapidWait = nil
+    BMPlan.petHitGUID, BMPlan.petSource, BMPlan.petHitAt = nil, nil, nil
+    BMPlan.commandAt, BMPlan.commandReason, BMPlan.commandLogAt = nil, nil, nil
+    BMPlan.stoneAt, BMPlan.stoneHold = nil, nil
     BMPlan.trapCastAt, BMPlan.trapHitGUID = nil, nil
     BMPlan.baitCastAt = nil
     BMPlan.killPeriod, BMPlan.killAt, BMPlan.killTarget, BMPlan.flight = nil, nil, nil, nil
     BMPlan.porcupineUsed, BMPlan.pullAt, BMPlan.pullAP, BMPlan.sampleAt = false, nil, nil, nil
     BMPlan.nextPartScan, BMPlan.misdirMiss = nil, nil
     BMPlan.volleyAt, BMPlan.stingAt, BMPlan.stingGUID = nil, nil, nil
-    v0e[v08.Misdirection] = nil
+    v0e[v08.Misdirection], v0e[v08.HawkShot] = nil, nil
     v0e[v08.Porcupine], v0e[v08.ExplosiveTrapLauncher], v0e[v08.KillShot] = nil, nil, nil
 end
 
@@ -1834,8 +1873,10 @@ end
 function BMPlan.TrapReady(now, gcd, ttd, confident)
     local id = v08.ExplosiveTrapLauncher
     if BMPlan.trapCastAt and now - BMPlan.trapCastAt < 3 then return false end
+    local window = math.min(0.4, math.max(0, v06))
+    if groundLock(gcd) > window then return false end
     return OfferWindow(id, not f0c(id) and f62(ttd, confident, v07.TrapMinTTD)
-        and Hunter.TrapReady("beast_mastery", gcd, v06))
+        and Hunter.TrapReady("beast_mastery", 0, window))
 end
 
 function BMPlan.Known(id, name)
@@ -1851,9 +1892,100 @@ function BMPlan.Ready(id, gcd, unit)
         and Hunter.Usable(rank, name, unit)
 end
 
+-- 冷却与接敌独立检查。没有按钮回执时短暂重试，成功后等真实冷却刷新。
+function BMPlan.Command(now, guid)
+    local id = v08.KillCommand
+    if BMPlan.commandAt and now - BMPlan.commandAt < 1 then return end
+    if guid == "" or not f17("pettarget") or (not UnitIsUnit("target","pettarget")
+        and UnitGUID("pettarget") ~= guid) then
+        return nil, "宠物未与玩家同目标"
+    end
+    local engaged
+    if not UnitAffectingCombat("target") then
+        local recent = BMPlan.petHitAt and now - BMPlan.petHitAt <= 2.5
+            and BMPlan.petSource == UnitGUID("pet") and BMPlan.petHitGUID == guid
+        local enemies = LiuyueChrono.V2 and LiuyueChrono.V2.Enemies
+        local dummy = enemies and enemies.IsTrainingDummy and enemies:IsTrainingDummy("target")
+        if recent or (dummy and UnitAffectingCombat("pet") and Hunter.PetAttacking() == true) then
+            engaged = guid
+        else
+            return nil, "目标未进战且无宠物攻击记录"
+        end
+    end
+    if not BMPlan.PetTargetOK(engaged) then return nil, "目标保护或射程限制" end
+    local rank = Hunter.Learned(id, "杀戮命令")
+    if not rank then return nil, "未识别已学技能" end
+    if not LiuyueChrono.RotationSkills.Allowed("beast_mastery", id) then return nil, "技能已关闭或暂不可用" end
+    if f06(rank) > v06 then return end
+    if f0c(id) or not Hunter.Usable(rank, "杀戮命令") then return nil, "技能不可用" end
+    local history = LiuyueChrono.ActionHistory
+    local presses = history and history.presses
+    local last = presses and presses[presses.head]
+    if last and last.recommend == id and last.guid == guid and now - last.time < 0.7 then return end
+    return BMPlan.Offer(id, now, 0.9, guid, 0.32)
+end
+
+function BMPlan.CommandLog(now, reason)
+    if not reason or not LiuyueChrono.IsDebugLogEnabled or not LiuyueChrono:IsDebugLogEnabled() then return end
+    if BMPlan.commandReason == reason or (BMPlan.commandLogAt and now - BMPlan.commandLogAt < 3) then return end
+    BMPlan.commandReason, BMPlan.commandLogAt = reason, now
+    LiuyueChrono:DebugLog("BM", "杀戮命令暂缓 %s", reason)
+end
+
+-- 非急速种族技跟首轮豪猪快照。巨魔随爆发时由 f61 处理错峰。
+function BMPlan.Racial(now, allowed, finishing, verifiedBoss, ttd, confident)
+    if not v07.AutoBossBurst or not v07.AutoRacialBurst then return end
+    local mode = Hunter.RacialMode()
+    if not mode or (mode ~= "cd" and select(2, UnitRace("player")) == "Troll") then return end
+    if mode == "cd" then
+        if not Hunter.BurstAllowed(verifiedBoss, false, confident and ttd, 2) then return end
+    elseif not allowed or (not finishing and not f62(ttd, confident, v07.BurstItemsMinTTD)) then
+        return
+    end
+    local id = Hunter.RacialReady(SEAT.RacialBurst)
+    if not id then return end
+    if id ~= 20594 then return BMPlan.Offer(SEAT.RacialBurst, now, 1.5, nil, 0.4) end
+    if BMPlan.stoneAt and now - BMPlan.stoneAt < 1 then return end
+    if mode == "burst" and BMPlan.stoneAt and not finishing and f11("player",34471) <= 0
+        and not (v07.AutoBestialWrath and BMPlan.Ready(v08.BestialWrath,0)) then return end
+    -- 首次随首波爆发。后续手套只差一两次按键时短等，绝不为此丢掉末轮或延后豪猪。
+    if BMPlan.stoneAt and mode == "smart" and not finishing and v07.AutoEngineeringGlove
+        and (not LiuyueChrono.IsGlovesEnabled or LiuyueChrono:IsGlovesEnabled())
+        and (v07.AllowHasteOverlap or not f5d()) and f57(10) and GetInventoryItemCooldown then
+        local start, duration, enabled = GetInventoryItemCooldown("player", 10)
+        local left = (start or 0) + (duration or 0) - now
+        if enabled ~= 0 and duration and duration > 2 and left > 0.05 and left <= 1.5
+            and not f8a(ttd, confident, left) then
+            BMPlan.stoneHold = BMPlan.stoneHold or now + left
+            if now < BMPlan.stoneHold then return end
+        end
+    end
+    return BMPlan.Offer(SEAT.RacialBurst, now, 1.5, nil, 0.4)
+end
+
+-- 不干预低蓝应急和手动回蓝。普通多重只在有余蓝时避开爆发期的蝰蛇舞。
+function BMPlan.CanDance(mana)
+    if mana <= v07.EmergencyExitMana then return true end
+    return f11("player", v08.RapidFire) <= 0 and f11("player",34471) <= 0
+        and f11("player",65116) <= 0 and not f22()
+end
+
+function BMPlan.RapidWindow(finishing)
+    if finishing or not v07.SmartAspect or f11("player", v08.Viper) <= 0 then
+        BMPlan.rapidWait = nil
+        return true
+    end
+    local now = GetTime()
+    BMPlan.rapidWait = BMPlan.rapidWait or now + 2.5
+    return now >= BMPlan.rapidWait
+end
+
 function BMPlan.BaitCooldown(gcd)
     -- 时光服的自定义技能以客户端冷却为准。没有有效冷却记录才用兼容接口。
-    local start, duration, enabled = GetSpellCooldown(v08.Porcupine)
+    local rank=Hunter.Learned(v08.Porcupine,"豪猪诱饵")
+    BMPlan.baitRank=rank
+    if not rank then return 999 end
+    local start, duration, enabled = GetSpellCooldown(rank)
     if enabled == 0 then return 999 end
     if start and start > 0 and duration and duration > 2 then
         if start + duration > GetTime() then BMPlan.porcupineUsed = true end
@@ -1861,7 +1993,7 @@ function BMPlan.BaitCooldown(gcd)
     end
     -- 成功事件到客户端刷新冷却之间，不重复放置。失败事件不会启动此保护。
     if BMPlan.baitCastAt and GetTime() - BMPlan.baitCastAt < 1 then return 25 end
-    return f07(v08.Porcupine, gcd)
+    return f07(rank, gcd)
 end
 
 function BMPlan.Porcupine(now, gcd, bossFight, ttd, confident, blocked, allowCooldowns)
@@ -1881,7 +2013,8 @@ function BMPlan.Porcupine(now, gcd, bossFight, ttd, confident, blocked, allowCoo
     if not f62(ttd, confident, minimum + gcd + cd) then return false end
     if cd > v06 then
         -- 最后 1 秒不再开新读条或占用 GCD。冷却读数卡住时仍要放行正常循环。
-        if BMPlan.porcupineUsed and f0d(v08.Porcupine) and not f0c(v08.Porcupine) and Hunter.CleaveSafe() then
+        if BMPlan.porcupineUsed and Hunter.GroundUsable(BMPlan.baitRank,"豪猪诱饵")
+            and not f0c(v08.Porcupine) and Hunter.CleaveSafe() then
             offer.reserveUntil = offer.reserveUntil or now + gcd + cd + 0.15
             if now < offer.reserveUntil then return Hunter.Wait end
         end
@@ -1901,13 +2034,14 @@ function BMPlan.Porcupine(now, gcd, bossFight, ttd, confident, blocked, allowCoo
             -- 开关、嗜血等待和场景策略允许时，让已经就绪的非急速爆发先落地。
             -- 只在首轮窗口内让位，避免饰品状态异常时卡住后续豪猪。
             if allowCooldowns and Hunter.CleaveSafe() then
-                local source = SnapshotSource(gcd, f5e(ttd, confident, v07.BurstItemsMinTTD))
+                local source = SnapshotSource(f5e(ttd, confident, v07.BurstItemsMinTTD))
                 if source then return BurstSeat(source) end
             end
         end
     end
     if Hunter.CleaveSafe() then
-        if f0f(v08.Porcupine, cd) then return v08.Porcupine end
+        if OfferWindow(v08.Porcupine, not f0c(v08.Porcupine) and not f0c(BMPlan.baitRank)
+            and Hunter.GroundUsable(BMPlan.baitRank,"豪猪诱饵")) then return v08.Porcupine end
         -- 短重试期间仍允许紧急续鹰，其余填充等下一次落点。
         if offer.failures == 1 and offer.retryAfter > now then return Hunter.Wait, true end
     end
@@ -2054,7 +2188,7 @@ function BMPlan.ChannelMaintenance(scene, now, count, gcd, moving, aoMode, pack,
     end
 end
 
-function BMPlan.Volley(gcd, moving, mode, count, pack, now, baitBlocked)
+function BMPlan.Volley(gcd, moving, mode, count, pack, now, baitBlocked, hawkCD)
     if moving or mode == "single" or not count or count < Hunter.VolleyLimit() then return false end
     -- 不为一次新引导错过豪猪或双鹰续期。已经开始的乱射仍由入口保护。
     if not baitBlocked and v07.AutoPorcupine and BMPlan.Known(v08.Porcupine, "豪猪诱饵") then
@@ -2065,8 +2199,11 @@ function BMPlan.Volley(gcd, moving, mode, count, pack, now, baitBlocked)
         if cd <= v06 and offer and offer.retryAfter > now then return false end
         if cd <= v06 and not BMPlan.porcupineUsed and now - BMPlan.pullAt < 6 then return false end
     end
-    if #v20.hawks == 2 and f47(now) <= gcd + 6 + f49() then return false end
-    if #v20.hawks == 1 and f07(v08.HawkShot, gcd) < 6 then return false end
+    -- 只有可维护的雄鹰才预留引导时间。关闭技能卡后立即释放预算。
+    if hawkCD and hawkCD < 6 then
+        if #v20.hawks == 2 and f47(now) <= gcd + 6 + f49() then return false end
+        if #v20.hawks == 1 then return false end
+    end
     return Hunter.CanVolley(gcd, v06, moving, mode, count, pack, v07.VolleyMode)
 end
 
@@ -2107,12 +2244,14 @@ function BMPlan.Aspect(now, inCombat, mana, dragonhawkRemaining, viperRemaining,
 end
 
 function BMPlan.Prepare(now)
+    local inCombat = UnitAffectingCombat("player")
+    if not inCombat and not f03("bmPrepull", true) and LiuyueChrono.Prepull
+        and LiuyueChrono.Prepull:Active() then return Hunter.Wait end
     local channel = Hunter.VolleyChannel()
     if not f21() then return channel and Hunter.Wait or v08.AutoShot end
     if SpellIsTargeting and SpellIsTargeting() then return Hunter.Wait end
     RefreshConfig()
-    local inCombat = UnitAffectingCombat("player")
-    local stance = BMPlan.PetMode()
+    local stance = Hunter.PetMode()
     local petState = f23()
     local managePet = stance ~= "manual" and petState == "alive"
     BMPlan.wildSlot = nil
@@ -2190,6 +2329,8 @@ local function Rotation()
         return v08.AutoShot
     end
     local shotRange = f1a("target")
+    if shotRange==nil and Hunter.InRange("多重射击","target")==false
+        and Hunter.InRange("稳固射击","target")==false then shotRange=false end
     -- 射程外追踪（仅供下方 confirmedOutOfRange 防卡按钮回退；插件不再自动切目标，交给玩家手动切）
     do
         local guid = UnitGUID("target") or ""
@@ -2231,7 +2372,7 @@ local function Rotation()
             and v2d.mode == "normal" and not aspectWrapMode and not viperStingBusy
             and mana > f69() and mana <= v07.ViperDanceMana
             and dragonhawkRemaining > 0 and viperRemaining <= 0
-            and f6d(v08.Viper) and f6e(gcd, multiReady)
+            and f6d(v08.Viper) and f6e(gcd, multiReady) and BMPlan.CanDance(mana)
     end
     local function f80(fallback)
         if f7f() then
@@ -2251,13 +2392,15 @@ local function Rotation()
     end
     local confirmedOutOfRange = shotRange == false and v19.outOfRangeSince > 0
         and GetTime() - v19.outOfRangeSince >= 0.6
-    if confirmedOutOfRange then return f7e(Hunter.MeleeFallback(gcd, v06) or v08.AutoShot) end
+    local meleeGround = inCombat and shotRange==false and Hunter.InMeleeRange()
+    if confirmedOutOfRange and not meleeGround then return f7e(Hunter.MeleeFallback(gcd, v06) or v08.AutoShot) end
 
-    f45()
+    -- 实际长冷却可能先于缓存刷新。起手、快照、稳固前续鹰和倒数共用同一判定。
+    local hawkRawCD = math.max(f45() or 0, f06(v08.HawkShot))
     f46(now)
-    local hawkRawCD = f06(v08.HawkShot)
-    local hawkCD = f07(v08.HawkShot, gcd)
-    local hawkReady = f0e(v08.HawkShot, hawkCD) and BMPlan.Known(v08.HawkShot, "雄鹰射击")
+    local hawkCD = shotRange ~= false and BMPlan.Known(v08.HawkShot, "雄鹰射击")
+        and Hunter.InRange("雄鹰射击", "target") ~= false and math.max(0, hawkRawCD - gcd)
+    local hawkReady = hawkCD and f0e(v08.HawkShot, hawkCD)
     local danger = v07.Danger and Hunter.Danger(now) or 999
     if not inCombat then
         local pull = LiuyueChrono.Prepull
@@ -2274,9 +2417,8 @@ local function Rotation()
                 return f7e(v08.HawkShot)
             end
             if v07.AutoTrap and not cleaveBlocked and aoMode ~= "single" and not castWindow and not pullHawk
-                and (not BMPlan.trapCastAt or now - BMPlan.trapCastAt >= 3)
                 and BMPlan.GroundOK(v07.TrapMode, scene, pack) and Hunter.PullWithin(pull, "hunterPullTrap", 4)
-                and Hunter.TrapReady("beast_mastery", gcd, v06) then
+                and BMPlan.TrapReady(now, gcd, 0, false) then
                 return BMPlan.GroundSeat(v08.ExplosiveTrapLauncher)
             end
             if castWindow and not reserveHawk and danger > f3b() + 0.4 and not moving and not UnitCastingInfo("player")
@@ -2314,15 +2456,30 @@ local function Rotation()
         and LiuyueChrono.RotationSkills.Allowed("beast_mastery", v08.WildCall)
         and (finishing or f62(targetTTD, cooldownTTDConfident, v07.WildCallMinTTD))
     -- 后续豪猪不再等攻强、鹰或爆发席位。首发先起鹰，等触发时照常打别的技能。
+    if meleeGround then
+        -- 近身只补地面技，不在盲区反复推荐远程射击。
+        local bait=BMPlan.Porcupine(now,gcd,bossFight,targetTTD,ttdConfident,not baitOK,false)
+        if bait then return f7e(BMPlan.GroundSeat(bait)) end
+        if trapOK and BMPlan.TrapReady(now,gcd,targetTTD,ttdConfident) then
+            return f7e(BMPlan.GroundSeat(v08.ExplosiveTrapLauncher))
+        end
+        return f7e(Hunter.MeleeFallback(gcd,v06) or v08.AutoShot)
+    end
     local tranq = Hunter.Tranquilize(gcd, v06)
     if tranq then return tranq end
     if prince and v07.SmartWait and targetHP <= 20 and ttdConfident then
         local urgent = BMPlan.PrinceExecute(now, gcd, targetTTD)
         if urgent then return f7e(urgent) end
     end
-    if not BMPlan.porcupineUsed and hawkReady and BMPlan.NoHawk() and targetHP > 20 then
+    -- 起手优先首鹰，但不能因层数或成功事件缺失而永久挡住两个地面技。
+    local noHawkAck=hawkReady and BMPlan.NoHawk() and now-BMPlan.pullAt>=2
+    if not noHawkAck and not BMPlan.porcupineUsed and hawkReady and BMPlan.NoHawk() and targetHP>20 then
         if v07.AutoPorcupine then BMPlan.BaitCooldown(gcd) end
         if not BMPlan.porcupineUsed then return f7e(v08.HawkShot) end
+    end
+    if not aspectWrapMode and shotRange ~= false and not BMPlan.porcupineUsed then
+        local racial = BMPlan.Racial(now, allowCooldowns, finishing, verifiedBoss, targetTTD, cooldownTTDConfident)
+        if racial then return racial end
     end
     -- 野性呼唤不绑稳固起手。只在首发快照前尝试一次，后续豪猪不让位。
     if wildReady and baitOK and not BMPlan.porcupineUsed and now - BMPlan.pullAt < (prince and 9 or 6)
@@ -2347,8 +2504,9 @@ local function Rotation()
         return f7e(v08.KillShot)
     end
     -- 王子首轮优先让陷阱落地。首鹰和即将到期的旧鹰仍然优先，不等待陷阱回执。
-    local firstTrap = prince and trapOK and BMPlan.trapHitGUID ~= currentGUID and now - BMPlan.pullAt >= 4
-        and #v20.hawks > 0 and f47(now) > gcd + f3a() + f49()
+    local firstTrap = trapOK and ((prince and BMPlan.trapHitGUID ~= currentGUID and now - BMPlan.pullAt >= 4
+        and #v20.hawks > 0 and f47(now) > gcd + f3a() + f49())
+        or (noHawkAck and now-BMPlan.pullAt>=4))
     if firstTrap and BMPlan.TrapReady(now, gcd, targetTTD, ttdConfident) then
         return f7e(BMPlan.GroundSeat(v08.ExplosiveTrapLauncher))
     end
@@ -2382,11 +2540,19 @@ local function Rotation()
         return f7e(BMPlan.GroundSeat(v08.ExplosiveTrapLauncher))
     end
 
+    if not aspectWrapMode and shotRange ~= false and BMPlan.porcupineUsed then
+        local racial = BMPlan.Racial(now, allowCooldowns, finishing, verifiedBoss, targetTTD, cooldownTTDConfident)
+        if racial then return racial end
+    end
+
     local burstSource, burstHasteSlot = f61(gcd, allowCooldowns, targetTTD, cooldownTTDConfident, snapshotOnly, finishing)
     local function f81(actionID)
         if aspectWrapMode then return f7e(actionID) end
         if burstSource then
             local seat = BurstSeat(burstSource)
+            if seat == SEAT.RacialBurst then
+                return BMPlan.Offer(seat, now, 1.5, nil, 0.4) or actionID
+            end
             if seat then
                 if burstHasteSlot and burstHasteSlot > 0 then
                     HasteState.pendingSlot = burstHasteSlot
@@ -2404,15 +2570,16 @@ local function Rotation()
         and BMPlan.Ready(v08.BestialWrath, gcd)
     -- 优先把狂野怒火放进攻强窗口，别被野性呼唤组合宏或急速射击挤掉。
     if p7 and wrathReady and (not burstSource or burstSource == "rapid") then return f7e(v08.BestialWrath) end
-    if petBurst and (not snapshotOnly or prince) and f17("pettarget") and UnitIsUnit("target", "pettarget")
-        and BMPlan.PetTargetOK() and BMPlan.Ready(v08.KillCommand, gcd) then
-        local command = BMPlan.Offer(v08.KillCommand, now, 1.5)
-        if command then return f81(command) end
+    if petBurst and not aspectWrapMode then
+        -- 已经通过首领、场景、首轮延迟和宠物姿态检查。独立席位不再被急速或装备替换。
+        local command, reason = BMPlan.Command(now, currentGUID)
+        if command then return command end
+        BMPlan.CommandLog(now, reason)
     end
     if wildReady and not snapshotOnly then
         local reserveMultiForDance = v07.AutoViperDance and v07.AutoMultiShot
             and not viperStingBusy and mana > f69() and mana <= v07.ViperDanceMana
-            and dragonhawkRemaining > 0 and viperRemaining <= 0
+            and dragonhawkRemaining > 0 and viperRemaining <= 0 and BMPlan.CanDance(mana)
         local wildAction = f52(gcd, multiInLoop and not reserveMultiForDance, moving)
         if wildAction then
             if wildAction == v0a.WildCallSteady and f4c(hawkRawCD, hawkReady, gcd) then
@@ -2434,11 +2601,18 @@ local function Rotation()
     end
     local volleyOK = inAOE and not groundBlocked and danger > gcd + 6.4
         and BMPlan.GroundOK(v07.VolleyMode, scene, pack)
+    -- 不在陷阱转好前一秒新开长引导。已经开始的乱射照常完成。
+    if volleyOK and trapOK and v07.SmartWait and f62(targetTTD, ttdConfident, v07.TrapMinTTD + 1)
+        and (not BMPlan.trapCastAt or now - BMPlan.trapCastAt >= 3)
+        and Hunter.TrapReady("beast_mastery", gcd, 1) then
+        local state = f08(v08.ExplosiveTrapLauncher)
+        if state.retryAfter <= now then volleyOK = false end
+    end
     if verifiedBoss and volleyOK then
         local upkeep = BMPlan.ChannelMaintenance(scene, now, count, gcd, moving, aoMode, pack, serpentDue, hawkReady)
         if upkeep then return f81(upkeep) end
     end
-    if volleyOK and BMPlan.Volley(gcd, moving, aoMode, count, pack, now, not baitOK) then
+    if volleyOK and BMPlan.Volley(gcd, moving, aoMode, count, pack, now, not baitOK, hawkCD) then
         -- 预先收起普通撕咬，避免玩家引导期间不再按键而让宠物耗尽集中值。
         if bite.active then
             local close = BiteCommand(SEAT.BiteClose, now)
@@ -2514,6 +2688,8 @@ local playerGUID
 
 local function OnSpellSuccess(spellID, destGUID)
     local now = GetTime()
+    if spellID == v08.KillCommand then BMPlan.commandAt, BMPlan.commandReason = now, nil end
+    if spellID == 20594 then BMPlan.stoneAt, BMPlan.stoneHold = now, nil end
     local pendingProjectile, pendingTarget = f78(spellID, now)
     f7a(spellID, now, pendingProjectile, pendingTarget)
     if spellID == v08.Porcupine then BMPlan.porcupineUsed, BMPlan.baitCastAt = true, now end
@@ -2543,6 +2719,7 @@ local function OnSpellSuccess(spellID, destGUID)
     if spellID == v08.HawkShot then
         f40(now, false)
     elseif spellID == v08.RapidFire then
+        BMPlan.rapidWait = nil
         v21.usedThisCombat = true
     elseif spellID == v08.ViperSting then
         v37.pendingUntil = now + 1.0
@@ -2565,8 +2742,9 @@ local function OnSpellSuccess(spellID, destGUID)
         elseif f6a() then
             f6c(now)
         end
-    elseif spellID == v08.Dragonhawk and v2d.mode ~= "normal" then
-        f66()
+    elseif spellID == v08.Dragonhawk then
+        BMPlan.rapidWait = nil
+        if v2d.mode ~= "normal" then f66() end
     end
 end
 
@@ -2579,7 +2757,18 @@ local function OnCombatLog()
         f7c(destGUID)
         return
     end
+    -- 记录宠物本人对当前目标的直接命中。普通攻击不带法术 ID，不能放在法术过滤之后。
+    if sourceGUID and destGUID and (eventType == "SWING_DAMAGE" or eventType == "SPELL_DAMAGE")
+        and sourceGUID == UnitGUID("pet") and destGUID == UnitGUID("target") then
+        BMPlan.petHitAt, BMPlan.petSource, BMPlan.petHitGUID = GetTime(), sourceGUID, destGUID
+        return
+    end
     if not spellID then return end
+    if destGUID == myGUID and spellID == 65116 and eventType == "SPELL_AURA_APPLIED"
+        and select(2, UnitRace("player")) == "Dwarf" then
+        BMPlan.stoneAt, BMPlan.stoneHold = GetTime(), nil
+        return
+    end
     if destGUID == myGUID and spellID == v08.HawkBuff
         and (eventType == "SPELL_AURA_APPLIED" or eventType == "SPELL_AURA_APPLIED_DOSE"
         or eventType == "SPELL_AURA_REFRESH") then
@@ -2602,6 +2791,7 @@ local function OnCombatLog()
         return
     end
     if spellID and spellID == Hunter.trapRank then spellID = v08.ExplosiveTrapLauncher end
+    if spellID and spellID == BMPlan.baitRank then spellID = v08.Porcupine end
     if spellID == v08.KillShot and eventType == "SPELL_DAMAGE" and BMPlan.killAt and destGUID == BMPlan.killTarget then
         local elapsed = GetTime() - BMPlan.killAt
         if elapsed >= 0.1 and elapsed <= 2 then BMPlan.flight = elapsed end
@@ -2645,6 +2835,7 @@ end
 
 -- UNIT_SPELLCAST 参数解析（f82 + v2f/v30）：从尾部扫描已知法术ID/名称
 local v2f = { [Hunter.Volley] = true }
+v2f[20594] = true
 local v30 = {}
 for _, id in pairs(v08) do
     if type(id) == "number" then
@@ -2657,6 +2848,7 @@ local function f82(...)
     for index = select("#", ...), 1, -1 do
         local value = select(index, ...)
         if value and value == Hunter.trapRank then return v08.ExplosiveTrapLauncher end
+        if value and value == BMPlan.baitRank then return v08.Porcupine end
         if type(value) == "number" and v2f[value] then return value end
         if type(value) == "string" and v30[value] then return v30[value] end
     end
@@ -2860,7 +3052,7 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             bmBaitMode = "cursor", bmTrapMode = "cursor", bmVolleyMode = "hover",
             bmFinish = true, bmSmartWait = true, bmDanger = true,
             bmMendSpare = 65, bmPetFood = false, bmMisdirName = "",
-            bmPullHawk = 0, bmPullAspect = 5,
+            bmPrepull = true, bmPullHawk = 0, bmPullAspect = 5,
             wildCallMode = 2, wildCallMinTTD = 20,
             -- Boss爆发
             autoBossBurst = true, bossBurstDelay = 4, firstBurstMode = 2, p7SnapshotBurst = true,
@@ -2874,7 +3066,7 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             serpentStingRefreshRemain = 3, focusSerpentStingRefreshRemain = 3,
             autoFocusDushedingci = false, autoFocusKillShot = true,
             -- 宠物
-            petStance = "smart", summonPetInCombat = true, revivePetInCombat = true,
+            petStance = "smart", bmPetAssist = true, bmPassiveOOC = false, summonPetInCombat = true, revivePetInCombat = true,
             mendPetHP = 35,
             -- AOE
             disableAllCleaveNames = "",
@@ -2914,12 +3106,12 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             hBurst = { type = "header", name = "— 爆发源 —", order = 40 },
             autoFirstBurst = { type = "toggle", name = "自动饰品", desc = "自动开13/14号饰品（按分类错峰）", order = 41, get = cfgGet("autoFirstBurst", true), set = cfgSet("autoFirstBurst") },
             autoEngineeringGlove = { type = "toggle", name = "自动工程手套", desc = "自动开10号工程手套（急速类）", order = 42, get = cfgGet("autoEngineeringGlove", true), set = cfgSet("autoEngineeringGlove") },
-            autoRacialBurst = { type = "toggle", name = "自动种族爆发", desc = "巨魔狂暴(急速)/兽人血性狂怒(普通)等种族爆发", order = 43, get = cfgGet("autoRacialBurst", true), set = cfgSet("autoRacialBurst") },
+            autoRacialBurst = { type = "toggle", name = "自动种族爆发", desc = "巨魔狂暴、兽人血性狂怒、矮人石像形态。智能模式下石像形态优先跟首轮爆发，后续冷却转好使用，手套即将就绪时最多等1.5秒。", order = 43, get = cfgGet("autoRacialBurst", true), set = cfgSet("autoRacialBurst") },
             trinket13Type = { type = "select", name = "13号饰品类型", desc = "1自动识别/2普通/3急速/4不用", order = 44, values = { [1]="自动识别", [2]="普通", [3]="急速", [4]="不用" }, get = cfgGet("trinket13Type", 1), set = cfgSet("trinket13Type") },
             trinket14Type = { type = "select", name = "14号饰品类型", desc = "1自动识别/2普通/3急速/4不用", order = 45, values = { [1]="自动识别", [2]="普通", [3]="急速", [4]="不用" }, get = cfgGet("trinket14Type", 1), set = cfgSet("trinket14Type") },
 
             hWild = { type = "header", name = "— 野性呼唤 —", order = 50 },
-            wildCallMode = { type = "select", name = "野性呼唤模式", desc = "宠物自动仅在首领允许爆发时开启自动施放。智能爆发关闭自动施放并配合首轮快照。不用会关闭自动施放。手动姿态不接管宠物。", order = 51, values = { [1]="宠物自动", [2]="智能爆发", [3]="不用" }, get = cfgGet("wildCallMode", 2), set = cfgSet("wildCallMode") },
+            wildCallMode = { type = "select", name = "野性呼唤模式", desc = "宠物自动仅在首领允许爆发时开启自动施放。智能爆发关闭自动施放并配合首轮快照。不用会关闭自动施放。手动保留宠物栏设置，插件不切换也不代放野性呼唤。", order = 51, values = { [1]="宠物自动", [2]="智能爆发", [3]="不用", [4]="手动" }, get = cfgGet("wildCallMode", 2), set = cfgSet("wildCallMode") },
             wildCallMinTTD = { type = "range", name = "野性呼唤最小TTD", desc = "目标剩余存活低于此秒数不放", min = 5, max = 60, step = 1, order = 52, get = cfgGet("wildCallMinTTD", 20), set = cfgSet("wildCallMinTTD") },
 
             hBoss = { type = "header", name = "— Boss爆发 —", order = 60 },
@@ -2948,7 +3140,9 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             autoFocusKillShot = { type = "toggle", name = "自动焦点杀戮", desc = "焦点目标<20%时打焦点杀戮射击", order = 84, get = cfgGet("autoFocusKillShot", true), set = cfgSet("autoFocusKillShot") },
 
             hPet = { type = "header", name = "— 宠物 —", order = 90 },
-            petStance = { type = "select", name = "宠物姿态", desc = "智能（默认）：完全不改写输出宏，宠物指令按循环原样执行（宝宝随猎人正常攻击、自动放技能），即宠物控制器加入前的原始行为，最省心也最安全；主动：宠物随猎人攻击而攻击（点击不立即扑目标）；被动：宠物不主动攻击（姿态设为被动，宏内 /petattack 改写为 /petpassive）；跟随：宠物跟随你不攻击；手动：插件完全不干预宠物（输出宏剥离全部 /petattack、/petautocast 等宠物指令），姿态与攻击全由你自己控制。被动和跟随暂停补攻、野性呼唤和杀戮命令，仍可治疗宠物。战斗中可点独立「宠物姿态」面板的智/主/被/跟/手按钮即时切换（面板可拖拽）；此处下拉修改脱战后生效", order = 91, width = "normal", values = { smart = "智能", aggressive = "主动", passive = "被动", follow = "跟随", manual = "手动" }, sorting = { "smart", "aggressive", "passive", "follow", "manual" }, get = function() return LiuyueChrono:GetSpecConfig("petStance") or "smart" end, set = function(_, v) LiuyueChrono:SetSpecConfig("petStance", v) if LiuyueChrono.RotationButton and LiuyueChrono.RotationButton.RequestMacroReinject then LiuyueChrono.RotationButton.RequestMacroReinject() end end },
+            petStance = { type = "select", name = "宠物姿态", desc = "智能沿用循环的宠物指令。主动优先指挥宠物攻击。手动保留玩家对宠物攻击、跟随和自动施法的控制。被动和跟随暂停补攻、野性呼唤和杀戮命令，仍可治疗宠物。战斗中修改将在脱战后生效。", order = 91, width = "normal", values = { smart = "智能", aggressive = "主动", passive = "被动", follow = "跟随", manual = "手动" }, sorting = { "smart", "aggressive", "passive", "follow", "manual" }, get = function() return LiuyueChrono:GetSpecConfig("petStance") or "smart" end, set = function(_, v) LiuyueChrono:SetSpecConfig("petStance", v) end },
+            bmPetAssist = { type = "toggle", name = "宠物补攻提示", desc = "宠物停手或打错目标时，补发一次攻击当前交战目标的指令。被动、跟随和手动姿态不补攻。", order = 91.1, get = cfgGet("bmPetAssist", true), set = cfgSet("bmPetAssist") },
+            bmPassiveOOC = { type = "toggle", name = "脱战被动提示", desc = "开启脱战准备巡检且姿态为智能时，脱战按键可将宠物切为被动，倒数期间跳过。进战后仍按补攻设置执行。", order = 91.2, get = cfgGet("bmPassiveOOC", false), set = cfgSet("bmPassiveOOC") },
             summonPetInCombat = { type = "toggle", name = "战斗中召唤宠物", desc = "无宠物时战斗中召唤", order = 92, get = cfgGet("summonPetInCombat", true), set = cfgSet("summonPetInCombat") },
             revivePetInCombat = { type = "toggle", name = "战斗中复活宠物", desc = "宠物死亡时战斗中复活", order = 93, get = cfgGet("revivePetInCombat", true), set = cfgSet("revivePetInCombat") },
             mendPetHP = { type = "range", name = "紧急治疗宠物血量%", desc = "宠物血量低于或等于该比例且没有治疗效果时优先治疗。", min = 10, max = 80, step = 5, order = 94, get = cfgGet("mendPetHP", 35), set = cfgSet("mendPetHP") },
@@ -2980,6 +3174,7 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             bmBaitMode = GroundOption("bmBaitMode", "豪猪诱饵落点", 130, "cursor"),
             bmTrapMode = GroundOption("bmTrapMode", "爆炸陷阱落点", 131, "cursor"),
             bmMendSpare = { type = "range", name = "空档治疗宠物血量%", desc = "宠物血量低于或等于该比例时，利用输出空档补治疗。0 关闭，紧急治疗独立生效。", min = 0, max = 90, step = 5, order = 133, get = cfgGet("bmMendSpare", 65), set = cfgSet("bmMendSpare") },
+            bmPrepull = { type = "toggle", name = "兽王倒数准备", desc = "控制倒数期间的龙鹰、猎人印记、误导、预铺陷阱、雄鹰和稳固。关闭保留各项秒数，倒数药水仍由公共设置控制。", order = 151.9, get = cfgGet("bmPrepull", true), set = cfgSet("bmPrepull") },
             bmPetFood = { type = "toggle", name = "团本宠物小吃", desc = "仅在团队副本脱战且没有开怪倒数时，为缺少食物增益的存活宠物使用香辣猛犸小吃。会消耗背包物品。", order = 134, get = cfgGet("bmPetFood", false), set = cfgSet("bmPetFood") },
         }, "moving")
     end,

@@ -255,6 +255,7 @@ function R:ShouldFire(normalSpell)
     -- 冰法自行处理首轮、后续、卡 CD 和收尾，不能让外层推荐覆盖深结或受保护的引导。
     if key == "frost_mage" then return false, "冰法循环独立调度" end
     if key == "fire_mage" then return false, "火法循环独立调度" end
+    if key=="beast_mastery" or key=="marksmanship" or key=="survival" then return false,"猎人循环独立调度" end
     local raid=LiuyueChrono.RaidMechanics
     if raid and raid.Protected(normalSpell) then return false,"保留团本应对" end
     local mage=LiuyueChrono.MageMechanics

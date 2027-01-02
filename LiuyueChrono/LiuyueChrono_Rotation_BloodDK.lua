@@ -803,21 +803,21 @@ local PEST = spn(ID.Pestilence, "传染")
 local DRW  = spn(ID.DancingRuneWeapon, "符文刃舞")
 local DND  = spn(ID.DeathAndDecay, "枯萎凋零")
 
--- 攻击宏结构（08-27 用户定案）：/showtooltip 主动技能→/cast 主动技→/cast 符文刃舞（不占GCD，
+-- 攻击宏结构（08-27 用户定案）：#showtooltip 主动技能→/cast 主动技→/cast 符文刃舞（不占GCD，
 -- CD就绪自动开）→/cast !符文打击（下次近战型，全程排队触发即自动打出，无需单独推荐）→/startattack。
 -- 全部技能名 spn 动态取服务器真实名（免疫自定义改名）。
 local BLOOD_DK_ACTIONS = {
-    {ID.M_IcyTouch, "macro", "/showtooltip " .. IT .. "\n/cast " .. IT .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
-    {ID.M_PlagueStrike, "macro", "/showtooltip " .. PS .. "\n/cast " .. PS .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
-    {ID.M_BloodBoil, "macro", "/showtooltip " .. BB .. "\n/cast " .. BB .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
-    {ID.M_DeathStrike, "macro", "/showtooltip " .. DS .. "\n/cast " .. DS .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
+    {ID.M_IcyTouch, "macro", "#showtooltip " .. IT .. "\n/cast " .. IT .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
+    {ID.M_PlagueStrike, "macro", "#showtooltip " .. PS .. "\n/cast " .. PS .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
+    {ID.M_BloodBoil, "macro", "#showtooltip " .. BB .. "\n/cast " .. BB .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
+    {ID.M_DeathStrike, "macro", "#showtooltip " .. DS .. "\n/cast " .. DS .. "\n/cast " .. DRW .. "\n/cast !" .. RS .. "\n/startattack"},
     {ID.RuneStrike, "macro", "/cast !" .. RS .. "\n/startattack"},
-    {ID.DeathCoil, "macro", "/showtooltip " .. DC .. "\n/cast " .. DC .. "\n/startattack"},
-    {ID.RuneTap, "macro", "/showtooltip " .. RT .. "\n/cast " .. RT .. "\n/cast !" .. RS},
+    {ID.DeathCoil, "macro", "#showtooltip " .. DC .. "\n/cast " .. DC .. "\n/startattack"},
+    {ID.RuneTap, "macro", "#showtooltip " .. RT .. "\n/cast " .. RT .. "\n/cast !" .. RS},
     {ID.VampBlood, "macro", "/cast " .. VB},
     {ID.Icebound, "macro", "/cast " .. IBF},
     {ID.Pestilence, "macro", "/cast " .. PEST .. "\n/cast !" .. RS .. "\n/startattack"},
-    {ID.DeathAndDecay, "macro", "/showtooltip " .. DND .. "\n/cast [@player] " .. DND},
+    {ID.DeathAndDecay, "macro", "#showtooltip " .. DND .. "\n/cast [@player] " .. DND},
     {ID.WinterHorn, "macro", "/cast 寒冬号角"},  -- 战斗中维护用干净宏；乱码名不用 spn
     {ID.BloodTap, "spell", "活力分流"},
     -- 10-21 饰品错开交：13号留在爆发宏先交，14号拆成独立席(M_Trinket14)等13号buff结束再交，不再同帧齐交

@@ -388,9 +388,11 @@ local cc={}
 for _,id in ipairs({118,12824,12825,12826,28271,28272,61305,61721,61780,9484,9485,10955,
     6770,2070,11297,51724,3355,14308,14309,2637,18657,18658,20066,51514,710,18647,19386,
     24132,24133,27068,49011,49012,2094,31661,6358,5782,6213,6215,33786}) do cc[id]=true end
-local function hostile(u)
+local function hostile(u, engagedGUID)
     if not UnitExists(u) or not UnitCanAttack("player",u) or UnitIsDeadOrGhost(u)
-        or (UnitIsPlayer and UnitIsPlayer(u)) or not UnitAffectingCombat(u) then return false end
+        or (UnitIsPlayer and UnitIsPlayer(u)) then return false end
+    if not UnitAffectingCombat(u) and not (engagedGUID and engagedGUID == UnitGUID(u)
+        and UnitAffectingCombat("player")) then return false end
     if UnitDebuff then
         for i=1,40 do
             local aura,_,_,_,_,_,_,_,_,id=UnitDebuff(u,i)
@@ -824,8 +826,9 @@ function P:ConfirmHunterAction(a)
     return hunter and hunter.ConfirmTarget and not busy() and hunter.ConfirmTarget(a[1])
 end
 -- 宠物只补攻玩家已选中、正在交战的目标，不接管玩家选敌。
-function P:HunterPetAllowed(u)
-    if not hostile(u) then return false end
+function P:HunterPetAllowed(u, engagedGUID)
+    -- 仅杀戮命令可传入本宠物已经接敌的证据，补攻与自动选敌仍要求目标进战。
+    if not hostile(u, engagedGUID) then return false end
     local n = encounter()
     if n == 748 or n == 749 then return permitted(u, n, nil, true) end
     local rule=self:Actor(u,n)

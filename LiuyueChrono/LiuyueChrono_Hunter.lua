@@ -3,6 +3,47 @@ local _, L = ...
 local H = {}
 L.Hunter = H
 
+function H.PetMode()
+    return L:GetSpecConfig("petStance") or "smart"
+end
+
+-- 只在补攻和脱战准备时读取暴雪宠物条。旧接口在图标前多返回一个副标题。
+-- 只取命令令牌和实际激活位，不能把“允许自动施放”当成正在执行。
+local function flag(v)
+    if v == 1 or v == true then return true end
+    if v == 0 or v == false then return false end
+end
+local function petFields(name, icon, token, active, legacyActive, ...)
+    if not name then return end
+    if type(token) == "boolean" or (flag(token) ~= nil and icon ~= nil)
+        or (token == nil and icon ~= nil and select("#", ...) == 2) then
+        return name, flag(token), flag(active)
+    end
+    return name, flag(active), flag(legacyActive)
+end
+function L.PetActionState(slot)
+    if GetPetActionInfo then return petFields(GetPetActionInfo(slot)) end
+end
+local stances = { PET_MODE_AGGRESSIVE="aggressive", PET_MODE_PASSIVE="passive",
+    PET_MODE_DEFENSIVE="defensive", PET_MODE_ASSIST="assist",
+    ["主动"]="aggressive", ["被动"]="passive", ["防御"]="defensive", ["协助"]="assist" }
+function L.ActualPetStance()
+    if not GetPetActionInfo or not UnitExists("pet") then return end
+    for i=1,10 do
+        local name, token, active = L.PetActionState(i)
+        if token and active then
+            local mode = stances[name] or stances[_G[name]]
+            if mode then return mode end
+        end
+    end
+end
+function H.PetAttacking()
+    for i=1,10 do
+        local name, token, active = L.PetActionState(i)
+        if token and (name == "PET_ACTION_ATTACK" or name == "攻击") then return active end
+    end
+end
+
 local PROTECTED_CLEAVE = {
     ["动力炸弹"] = true, ["黑暗之核"] = true, ["凯雷塞斯王子"] = true,
     ["塔达拉姆王子"] = true, ["瓦拉纳王子"] = true, ["血兽"] = true,
@@ -143,13 +184,30 @@ function H.TrapCooldown(gcd)
     return L.Util.CD(rank, gcd), rank
 end
 
+-- 远程武器存在近距离盲区。只用真实的近战距离证据放行地面技。
+function H.InMeleeRange()
+    return H.InRange("猛禽一击","target")==true or H.InRange("猫鼬撕咬","target")==true
+        or (L.Util.WithinYardsStrict and L.Util.WithinYardsStrict("target",5))
+end
+
+-- 国服替换法术偶尔只接受名称查询。仅在已学等级查不到状态时回查同名技能。
+function H.GroundUsable(rank, name)
+    if not rank then return false end
+    if not IsUsableSpell then return true end
+    local usable,noMana=IsUsableSpell(rank)
+    if noMana and noMana~=0 then return false end
+    if usable==nil then return H.Usable(name,name) end
+    return usable~=false and usable~=0
+end
+
 function H.TrapReady(spec, gcd, window)
     local cd, rank = H.TrapCooldown(gcd)
     if not rank or cd > window or not L.RotationSkills.Allowed(spec, TRAP)
-        or not H.Usable(rank, TRAP_NAME) then return false end
+        or not H.GroundUsable(rank, TRAP_NAME) then return false end
     -- 发射器按地面落点施放，对单位查射程可能返回 0。此时须有普通射击确认目标在射程内。
     if H.InRange(TRAP_NAME, "target") == false and H.InRange(MULTI_NAME, "target") ~= true
-        and H.InRange("稳固射击", "target") ~= true then return false end
+        and H.InRange("稳固射击", "target") ~= true
+        and not (spec=="beast_mastery" and H.InMeleeRange()) then return false end
     return H.CleaveSafe(), cd
 end
 
@@ -371,6 +429,67 @@ function H.BurstAllowed(bossTarget, allowTrash, ttd, minimum)
     if H.HoldBurst(name) or (hold and hold[name]) or (policy and not policy:ShouldBurst(name, bossTarget)) then return false end
     local burst = L.V2 and L.V2.Burst
     return L.Util.SceneBurstOK() and (not burst or burst:AllowedOnTarget())
+end
+
+-- 只调度输出种族技。名称、图标和冷却使用玩家实际学会的技能。
+local racialNames = { Orc="血性狂怒", Troll="狂暴", Dwarf="石像形态", Human="狮心" }
+local racialDefaults = { Orc=20572, Troll=26297, Dwarf=20594 }
+local racialID, racialCastAt, racialOfferAt, rapidWaitAt
+function H.RacialMode()
+    local cfg = LiuyueChronoCommunityDB and LiuyueChronoCommunityDB.racial
+    local legacy = cfg and cfg.mode
+    local timing = L:GetConfig("auxRacialMode")
+    if L:GetConfig("auxRacial") == false or timing == "manual" or legacy == "off" then return end
+    if timing == "cd" or legacy == "cd" then return "cd" end
+    return legacy or "smart"
+end
+
+local function racialSpell()
+    local race = UnitRace and select(2, UnitRace("player"))
+    local name = racialNames[race]
+    if not name then return end
+    local skills = L.RotationSkills
+    local id
+    if skills.LearnedRacial then id = skills.LearnedRacial(name)
+    else id = H.Learned(racialDefaults[race], name) end
+    if race == "Dwarf" and id ~= 20594 then id = nil end
+    return id, name
+end
+
+H.RacialSpell = racialSpell
+
+function H.RacialReady(seat)
+    if not UnitAffectingCombat("player") then return end
+    local id, name = racialSpell()
+    if not id then return end
+    if racialCastAt and GetTime() - racialCastAt < 1 then return end
+    if (L.CombatState:GetSpellCD(id) or 999) > 0.05 or not H.Usable(id, name) then return end
+    if GetSpellCooldown then
+        local start, duration, enabled = GetSpellCooldown(id)
+        if enabled == 0 or (start and start > 0 and duration and start + duration > GetTime() + 0.05) then return end
+    end
+    if id == 20594 and L.CombatState:GetBuff("player",65116,"HELPFUL") ~= 0 then return end
+    racialID = id
+    return id
+end
+
+-- 射击、生存使用公共独立席位。急速射击即使手动或处于冷却也不会挡住种族技。
+function H.RacialAction(burst, isBoss, ttd, rapidReady)
+    if not L:GetSpecConfig("enableAutoBurst") then return end
+    local mode = H.RacialMode()
+    if not mode or not isBoss then return end
+    -- 随爆发时先开急速射击。即使未收到急速射击成功回执，最多也只等一次按键窗口。
+    if not burst and not (ttd and ttd > 0 and ttd < 7 and H.BurstAllowed(isBoss, false, ttd, 2)) then return end
+    if not H.RacialReady(-114) then return end
+    local now = GetTime()
+    if mode ~= "cd" and rapidReady then
+        rapidWaitAt = rapidWaitAt or now
+        if now - rapidWaitAt < 0.5 then return end
+    else
+        rapidWaitAt = nil
+    end
+    if not racialOfferAt or now - racialOfferAt >= 1.5 then racialOfferAt = now end
+    if now - racialOfferAt < 0.4 then return -114 end
 end
 
 function H.VolleyChannel()
@@ -611,12 +730,16 @@ if select(2, UnitClass("player")) == "HUNTER" then
 end
 watcher:SetScript("OnEvent", function(_, event, unit, castGUID, spell)
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if unit == "player" and racialID and spell == racialID then
+            racialCastAt, racialOfferAt, rapidWaitAt = GetTime(), nil, nil
+        end
         if unit == "player" and (spell == TRAP or (spell and spell == H.trapRank) or castGUID == TRAP_NAME) then
             trapOffered, trapRetry = nil, GetTime() + 3
         end
         return
     end
     if event == "PLAYER_REGEN_ENABLED" then
+        racialID, racialCastAt, racialOfferAt, rapidWaitAt = nil, nil, nil, nil
         trapOffered, trapTarget, trapRetry = nil, nil, 0
         wipe(lifetime)
         wipe(lastSting)

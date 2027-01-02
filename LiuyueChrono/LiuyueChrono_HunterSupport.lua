@@ -167,7 +167,7 @@ function H.HawkDue(mana,combat)
 end
 local petHP={0,35,50,65}
 function H.PetCare(inCombat,moving,plan)
-    if cfg("petStance")=="manual" or UnitChannelInfo("player") or UnitCastingInfo("player")
+    if H.PetMode()=="manual" or UnitChannelInfo("player") or UnitCastingInfo("player")
         or (inCombat and (not cfg("hunterPetCare") or not H.Hostile("target"))) then return end
     local pet=UnitExists("pet")
     local dead=pet and (UnitIsDeadOrGhost("pet") or UnitIsDead("pet"))
