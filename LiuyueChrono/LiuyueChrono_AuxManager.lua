@@ -394,12 +394,13 @@ function Aux:CheckEquipment(plan, window, finish, remaining, holdSmart, trinketW
         and (ret or LiuyueChrono:EquipmentMode("auxRingMode")=="smart")
     for index=first,last do
         local slot = trinketFirst and (index<=12 and index+2 or index-2) or index
-        local s = readySlot(slot, now, ret or fire, queueAhead)
+        local s = readySlot(slot, now, ret or fire or plan=="elemental", queueAhead)
+        if s and slot>=13 and rotation and rotation.AllowTrinket and not rotation.AllowTrinket(s.item) then s=nil end
         if s and not ((ret or fire or plan=="arms_warrior") and s.passive) and ((slot <= 12 and LiuyueChrono:IsRingEnabled())
             or (slot >= 13 and LiuyueChrono:IsTrinketEnabled())) then
             if not checked then
                 -- 连续排队的法术可能完全没有空闲帧。只在读条尾预告，不用停读宏。
-                local queueEdge = (fire or plan == "frost_mage" or plan == "balance" or plan == "shadow") and Util.CastingRemain() <= Util.CastWindow()
+                local queueEdge = (fire or plan == "elemental" or plan == "frost_mage" or plan == "balance" or plan == "shadow") and Util.CastingRemain() <= Util.CastWindow()
                 if now < channelHold or (not queueEdge and not notCasting()) or UnitChannelInfo("player") or isStealthed()
                     or (CS:GetBuff("player",51690,"HELPFUL") or 0)>0 or not sceneOK() then return end
                 if finish == nil then finish, remaining = self:BossFinish() end

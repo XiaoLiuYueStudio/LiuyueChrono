@@ -33,7 +33,8 @@ function H.AttachSupport(plan,r,add)
     add("hunterPetHealth","治疗宠物血线",2,"宠物已有治疗效果时不重复施放。",{"禁用","35%","50%","65%"})
     add("hunterPetFood","团本宠物小吃",false,"仅团本内脱战、无倒数、宠物在身边且没有食物效果时提示。")
     add("hunterGround","爆炸陷阱落点",1,"遵守自动爆炸陷阱开关。手动选落点需要再次点击。",{"鼠标位置","手动选落点","指向交战敌人"})
-    add("hunterPullHawk","倒数切回龙鹰",true,"倒数最后五秒允许从蝰蛇切回龙鹰。")
+    add("hunterMarkMode","猎人印记",1,"倒数印记仍遵守设置的秒数。交给其他猎人时选择手动。",{"自动","仅倒数","手动"})
+    add("hunterReviveMode","复活宠物时机",1,"战斗中仍需开启宠物维护。智能模式先打可以立即命中的杀戮射击，避开急速射击和危险读条。",{"智能","仅脱战"})
     add("hunterStingLife","主目标钉刺存活",1,"自动保留原专精判定。射击已学奇美拉时，允许给存活至少 5 秒的目标挂钉刺。",{"自动","8 秒","12 秒","15 秒","21 秒"})
     addAction(r,DANCE,49048,"多重射击 · 蝰蛇舞")
     addAction(r,FOOD,48990,"宠物小吃")
@@ -157,13 +158,15 @@ function H.Resume()
     end
 end
 function H.HawkDue(mana,combat)
-    if not combat and cfg("hunterPullHawk")~=false and L.Prepull and L.Prepull:Active() then
-        if L.Prepull:Within(5) then return true end
+    if not combat and L.Prepull and L.Prepull:Active() then
+        local seconds=H.PullAspectTime()
+        return seconds>0 and L.Prepull:Within(seconds)
     end
-    return mana>=55 or (mana>26 and lastDance and GetTime()-lastDance>=1 and GetTime()-lastDance<=5)
+    local low,high=H.ManaLimits()
+    return mana>=high or (mana>low+4 and lastDance and GetTime()-lastDance>=1 and GetTime()-lastDance<=5)
 end
 local petHP={0,35,50,65}
-function H.PetCare(inCombat,moving)
+function H.PetCare(inCombat,moving,plan)
     if cfg("petStance")=="manual" or UnitChannelInfo("player") or UnitCastingInfo("player")
         or (inCombat and (not cfg("hunterPetCare") or not H.Hostile("target"))) then return end
     local pet=UnitExists("pet")
@@ -177,6 +180,10 @@ function H.PetCare(inCombat,moving)
     if not pet and not dead then
         if ready(883,"召唤宠物") then return offer(883,5) end
     elseif dead then
+        if inCombat and (cfg("hunterReviveMode")==2 or CS:GetBuff("player",3045,"HELPFUL")~=0
+            or H.ControlWindow(H.Scene()) or H.Danger(GetTime())<=U.CastTime(982)+0.4
+            or (plan and U.HPPercent("target")<=20 and L.RotationSkills.Allowed(plan,61006)
+                and ready(61006,"杀戮射击","target"))) then return end
         if not moving and H.Worth(ttd,math.max(10,U.CastTime(982)+5)) and ready(982,"复活宠物") then return offer(982,8) end
     elseif not UnitIsDead("pet") then
         local threshold=petHP[cfg("hunterPetHealth") or 2] or 0
@@ -214,14 +221,14 @@ function H.Finish(plan,id)
         local overrides=cfg("skillMacroOverrides")
         if overrides and overrides[49048] then return id end
         local mana=U.ManaPercent()
-        if mana>22 and mana<=40 and ready(34074,"蝰蛇守护") and H.Learned(61847,"龙鹰守护")
+        if mana>H.ManaLimits() and mana<=40 and ready(34074,"蝰蛇守护") and H.Learned(61847,"龙鹰守护")
             and H.Worth(H.TargetLifetime(),10) and offer(DANCE,5) then return DANCE end
     end
     if (id==49052 or id==75) and cfg("hunterMDTiming")==1 and cfg(plan=="beast_mastery" and "autoMisdirection" or "enableMisdirection")~=false then
         local md=H.MisdirectNow(CS:GetSpellCD(61304),U.CastWindow(),false)
         if md then return md end
     end
-    if not shot[id] or not cfg("hunterSetFeign") or setPieces()<2 or cfg("autoBurst")==false
+    if not shot[id] or not cfg("hunterSetFeign") or H.ControlWindow(H.Scene()) or setPieces()<2 or cfg("autoBurst")==false
         or cfg("enableAutoBurst")==false then return id end
     if plan=="beast_mastery" and (cfg("autoBossBurst")==false or (id~=49052 and id~=49045)) then return id end
     if select(2,IsInInstance())~="raid" or not UnitAffectingCombat("target") or not L.APL:IsTargetBossUnit() or not U.SceneBurstOK()

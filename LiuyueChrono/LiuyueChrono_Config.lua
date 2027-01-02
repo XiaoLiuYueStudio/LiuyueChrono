@@ -257,9 +257,20 @@ local V2_OVERLAY_KEYS = {
     autoCharge = true, prePullCharge = true,
 }
 
+-- 旧版增强总开关只迁移一次，防止旧档全手动升级后重新开火元素。
+local function migrateEnhTotems(spec,cfg)
+    if spec~="enhancement" or cfg.autoTotems==nil then return end
+    if cfg.autoTotems==false then
+        if cfg.enhCallMode==nil then cfg.enhCallMode=3 end
+        if cfg.enhMagmaMode==nil then cfg.enhMagmaMode=3 end
+        cfg.useFireElemental=false
+    end
+    cfg.autoTotems=nil
+end
 local function RawSpecConfig(spec, key)
     LiuyueChronoCommunityDB.specs = LiuyueChronoCommunityDB.specs or {}
     local cfg = LiuyueChronoCommunityDB.specs[spec] or {}
+    migrateEnhTotems(spec,cfg)
     if key == nil then
         return cfg
     end
@@ -362,6 +373,7 @@ function LiuyueChrono:MergeSpecDefaults(spec)
     if not LiuyueChronoCommunityDB then return end
     LiuyueChronoCommunityDB.specs = LiuyueChronoCommunityDB.specs or {}
     LiuyueChronoCommunityDB.specs[spec] = LiuyueChronoCommunityDB.specs[spec] or {}
+    migrateEnhTotems(spec,LiuyueChronoCommunityDB.specs[spec])
     local rot = LiuyueChrono.Rotations and LiuyueChrono.Rotations[spec]
     if rot and rot.GetDefaultConfig then
         local def = rot.GetDefaultConfig()

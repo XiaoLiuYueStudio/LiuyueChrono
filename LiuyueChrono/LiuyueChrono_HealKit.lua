@@ -170,7 +170,7 @@ end
 -- ============================================================
 function HealKit.Healable(unit, probeSpellId)
     if unit == "player" then return not UnitIsDeadOrGhost(unit) end
-    if not UnitExists(unit) or not UnitIsConnected(unit) then return false end
+    if not UnitExists(unit) or not UnitIsConnected or not UnitIsConnected(unit) then return false end
     if not UnitIsFriend("player", unit) or UnitIsDeadOrGhost(unit) then return false end
     local name = GetSpellInfo(probeSpellId)
     if name then
@@ -281,7 +281,7 @@ function HealKit.GuessRole(unit, maxHealthUnit, unitHealthMax, tankHealth)
     end
 
     local _, class = UnitClass(unit)
-    local powerType = UnitPowerType(unit)
+    local powerType = UnitPowerType and UnitPowerType(unit)
     if class == "WARRIOR" or class == "ROGUE" or class == "DEATHKNIGHT" then
         return "MELEE"
     elseif class == "PALADIN" then
@@ -387,79 +387,79 @@ local recordTimes = {}
 
 local function ClearRecord(t, spellId)
     t.unit[spellId] = nil
+    t.targetGuid[spellId] = nil
     t.guid[spellId] = nil
     t.time[spellId] = nil
     recordTimes[t] = recordTimes[t] or {}
     recordTimes[t][spellId] = nil
 end
 
-trackerFrame:SetScript("OnEvent", function(_, event, ...)
-    -- 变参扫描提取：该客户端新旧版 API 混杂，
-    -- 施法事件签名可能是旧版 (unit,castGUID,spellID) 或新版 (unit,castGUID,spellID,spellName)，
-    -- 固定参数位读取一旦签名对不上，spellID 为 nil 会让整套兜底失效。
-    -- 故 unit 取第1参，spellID 在剩余参数里扫第一个等于已注册法术ID的值。
-    local unit = ...
-    if unit ~= "player" then return end
-    local castGUID, spellID
-    for i = 2, select("#", ...) do
-        local v = select(i, ...)
-        if type(v) == "number" then
-            for _, t in ipairs(trackers) do
-                if t.byId[v] then spellID = v break end
-            end
-        elseif type(v) == "string" and not castGUID then
-            castGUID = v
-        end
-    end
-
-    if event == "UNIT_SPELLCAST_SENT" then
-        if not spellID then return end
-        -- target：变参里扫描到的第一个"像目标"的字符串——不含"-"的是
-        -- 单位token（player/target/raid1）或玩家名；含"-"的是Player-xxx
-        -- 式 GUID 或"服务器-名字"，不作为目标记录（TrackerTargets 有兜底匹配）
-        local target
-        for i = 2, select("#", ...) do
-            local v = select(i, ...)
-            if type(v) == "string" and v ~= castGUID and not v:find("-") then
-                target = v
-                break
-            end
-        end
-        for _, t in ipairs(trackers) do
-            local rule = t.byId[spellID]
-            if rule then
-                t.unit[spellID] = target or ""
-                t.guid[spellID] = castGUID
-                t.time[spellID] = GetTime()
-                recordTimes[t] = recordTimes[t] or {}
-                recordTimes[t][spellID] = GetTime()
-            end
-        end
-    else
-        if not spellID then return end
-        for _, t in ipairs(trackers) do
-            local matchedBySpell = false
-            for id, rule in pairs(t.byId) do
-                if t.guid[id] and castGUID == t.guid[id] then
-                    if event == "UNIT_SPELLCAST_SUCCEEDED" and not rule.unlockOnSuccess then
-                        -- 引导类（苦修）：SUCCEEDED 是引导开始，不解锁
-                    elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" or castGUID == t.guid[id] then
-                        ClearRecord(t, id)
-                    end
-                elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" and spellID == id then
-                    ClearRecord(t, id)  -- 双保险：GUID 对不上但法术确实停了
-                elseif spellID == id and t.unit[id] ~= nil and t.guid[id] ~= castGUID then
-                    matchedBySpell = true  -- guid 失配但法术同名：待下方兑底清除
+-- 施法事件中的目标是角色名，可能含服务器后缀。只在发出时解析一次。
+local function TargetGUID(target)
+    if not target or target == "" then return end
+    local short, realm = target:match("^([^-]+)%-(.+)$")
+    local match
+    for _, unit in ipairs(HealKit.BuildUnits(true, true)) do
+        if UnitExists(unit) then
+            local name, server = UnitName(unit)
+            if name == (short or target) then
+                if realm and (not server or server == "") and GetNormalizedRealmName then
+                    server = GetNormalizedRealmName()
+                end
+                if not realm or (server and server:gsub("%s","") == realm:gsub("%s","")) then
+                    local guid = UnitGUID(unit)
+                    if match and guid and guid ~= match then return end -- 跨服同名，不能抵扣两人
+                    match = guid or match
                 end
             end
-            -- 兑底清除：guid 失配但法术同名且有在途记录时按法术ID清。
-            -- 引导类 SUCCEEDED 除外（那是引导开始，靠 CHANNEL_STOP 解锁）；
-            -- 同一法术不存在并发读条，按ID清安全。命中前提 t.unit[id]~=nil
-            -- 已排除"无在途记录收到迟到 SUCCEEDED"的误清场景。
-            if matchedBySpell then
-                local rule2 = t.byId[spellID]
-                if event ~= "UNIT_SPELLCAST_SUCCEEDED" or not (rule2 and rule2.unlockOnSuccess == false) then
-                    ClearRecord(t, spellID)
+        end
+    end
+    return match
+end
+
+trackerFrame:SetScript("OnEvent", function(_, event, unit, ...)
+    if unit ~= "player" then return end
+    local sent = event == "UNIT_SPELLCAST_SENT"
+    local first, second = ...
+    local target, cast, spell
+    -- 常规 SENT 为 target, castGUID, spellID。旧客户端也可能把 GUID 放在前面。
+    if sent then
+        if type(first)=="string" and first:match("^Cast%-") then
+            cast, target = first, second
+        else
+            target, cast = first, second
+        end
+    else
+        cast = first
+    end
+    if type(cast)~="string" or cast=="" then cast=nil end
+    for i=select("#",...),1,-1 do
+        local v=select(i,...)
+        if type(v)=="number" then spell=v; break end
+    end
+    if not spell and not cast then return end
+    local resolved, targetGuid
+    for _,t in ipairs(trackers) do
+        local id = spell
+        if spell and not t.byId[spell] then
+            local name=GetSpellInfo(spell)
+            id=name and t.byName[name]
+        end
+        local rule = id and t.byId[id]
+        if sent and rule then
+            if type(target)~="string" then target="" end
+            if not resolved then targetGuid=TargetGUID(target); resolved=true end
+            t.unit[id],t.targetGuid[id],t.guid[id]=target,targetGuid,cast
+            t.time[id]=GetTime()
+            recordTimes[t]=recordTimes[t] or {}
+            recordTimes[t][id]=t.time[id]
+        elseif not sent then
+            for key,r in pairs(t.byId) do
+                local pending=t.guid[key]
+                local same = (pending and cast and pending==cast)
+                    or (key==id and (not pending or not cast))
+                if t.time[key] and same and (event~="UNIT_SPELLCAST_SUCCEEDED" or r.unlockOnSuccess) then
+                    ClearRecord(t,key)
                 end
             end
         end
@@ -467,29 +467,21 @@ trackerFrame:SetScript("OnEvent", function(_, event, ...)
 end)
 
 function HealKit.NewCastTracker(rules)
-    local t = {
-        byId = {},
-        unit = {},   -- spellId -> 在途目标（unit token 或目标名）
-        guid = {},   -- spellId -> castGUID
-        time = {},   -- spellId -> 记录时刻（超时自解锁用）
-    }
-    for _, r in ipairs(rules) do
-        t.byId[r.id] = r
+    local t={byId={},byName={},unit={},guid={},targetGuid={},time={}}
+    for _,r in ipairs(rules) do
+        t.byId[r.id]=r
+        local name=GetSpellInfo(r.id)
+        if name then t.byName[name]=r.id end
     end
-    trackers[#trackers + 1] = t
+    trackers[#trackers+1]=t
     return t
 end
 
--- 某单位是否正被法术 spellId 在途覆盖（按 unit token 或姓名匹配）
 function HealKit.TrackerTargets(t, spellId, unit)
-    local rec = t.unit[spellId]
-    if not rec or rec == "" then return false end
-    if rec == unit then return true end
-    local name = UnitName(unit)
-    return name ~= nil and name == rec
+    local guid=t.targetGuid[spellId]
+    return guid and guid==UnitGUID(unit) or false
 end
 
--- 该单位当前全部在途法术的预计治疗量合计（缺口抵扣用）
 function HealKit.TrackerIncoming(t, unit)
     local total = 0
     for id, rule in pairs(t.byId) do
@@ -502,7 +494,7 @@ end
 
 -- 该法术是否存在未结束的在途记录
 function HealKit.TrackerPending(t, spellId)
-    return t.guid[spellId] ~= nil and t.guid[spellId] ~= ""
+    return t.time[spellId] ~= nil
 end
 
 -- 距最近一次记录该法术经过的秒数（引导超时自解锁用）
@@ -678,4 +670,221 @@ function HealKit.FilterUnits(unitList)
         if keep then out[#out + 1] = unit end
     end
     return out
+end
+
+-- 全部开放时无需额外猜职责。明确分配的坦克和治疗优先，未分工的单位保持可治疗。
+function HealKit.ProfileAllows(unit)
+    local cfg=LiuyueChrono:GetSpecConfig()
+    if type(cfg)~="table" then return true end
+    local n=tonumber(unit:match("^raid(%d+)$"))
+    if not n and UnitInRaid then n=UnitInRaid(unit) end
+    if type(n)=="number" and GetRaidRosterInfo then
+        local sub=select(3,GetRaidRosterInfo(n))
+        if sub and cfg["healTeam"..sub]==false then return false end
+    end
+    local role=UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
+    if role=="TANK" or (GetPartyAssignment and GetPartyAssignment("MAINTANK",unit)) then return cfg.healRoleTank~=false end
+    if role=="HEALER" then return cfg.healRoleHealer~=false end
+    if role=="DAMAGER" and (cfg.healRoleMelee==false or cfg.healRoleRanged==false) then
+        local guessed=HealKit.GuessRole(unit,nil,UnitHealthMax(unit),math.huge)
+        if guessed=="MELEE" then return cfg.healRoleMelee~=false end
+        if guessed=="RANGE" or guessed=="RANGED" then return cfg.healRoleRanged~=false end
+    end
+    return true
+end
+
+-- 有多个单位代号时优先保留稳定的团队/小队代号。焦点切换不会把排队中的治疗带走。
+function HealKit.DistinctUnits(units)
+    local seen, result = {}, {}
+    for _,unit in ipairs(units) do
+        local guid=UnitExists(unit) and UnitGUID(unit)
+        if guid then
+            -- 团队优先 raidN，治疗祷言和联结治疗需要所属小队，包括自己。
+            local rank=unit:match("^raid") and 4 or unit=="player" and 3 or unit=="focus" and 1 or 2
+            local found=seen[guid]
+            if not found then
+                result[#result+1]=unit
+                seen[guid]={index=#result,rank=rank}
+            elseif rank>found.rank then
+                result[found.index]=unit
+                found.rank=rank
+            end
+        end
+    end
+    return result
+end
+
+function HealKit.ReadyRank(id)
+    local skills=LiuyueChrono.RotationSkills
+    local rank
+    if skills and skills.Learned then rank=skills.Learned(GetSpellInfo(id) or "",id)
+    elseif not IsSpellKnown or IsSpellKnown(id) then rank=id end
+    if rank==true then rank=id end
+    if rank and HealKit.SpellReady(rank) and (not IsUsableSpell or IsUsableSpell(rank)) then return rank end
+end
+
+local function cfg(key, fallback)
+    local value=LiuyueChrono:GetSpecConfig(key)
+    if value==nil then return fallback end
+    return value
+end
+
+function HealKit.PullWindow(key, default)
+    local pp=LiuyueChrono.HealPrepull or LiuyueChrono.Prepull
+    if UnitAffectingCombat("player") or not pp or not pp:Active() then return true end
+    local sec=cfg(key,default)
+    return sec>0 and pp:Within(sec)
+end
+
+-- 开关与目标合并。已保存的旧开关保持生效，用户改选后同时更新旧键。
+local modes={"自动","自己","手动后续","优先位 1","优先位 2","优先位 3","关闭","指定当前队友"}
+function HealKit.CareMode(key,enabled,gate)
+    if not cfg(enabled,true) or (gate and not cfg(gate,true)) then return 7 end
+    return cfg(key,1)
+end
+
+function HealKit.CareOption(key,enabled,gate,title,order)
+    local labels={}
+    for i,label in ipairs(modes) do labels[i]=label end
+    local function caption()
+        local name=cfg(key.."Name","")
+        labels[8]=name~="" and ("指定·"..name) or modes[8]
+    end
+    caption()
+    return {type="select",name=title,order=order,values=labels,
+        desc="自动按优先名单、友方焦点、主坦或坦克选人。手动后续只维护本人已挂的目标。优先位跟随名单。先选中友方队友再选指定，换人时先切回自动。",
+        get=function() return HealKit.CareMode(key,enabled,gate) end,
+        set=function(_,v)
+            v=tonumber(v)
+            if not modes[v] then return end
+            if v==8 then
+                if not UnitExists("target") or not UnitIsFriend("player","target") or not UnitGUID("target") then return end
+                LiuyueChrono:SetSpecConfig(key.."Guid",UnitGUID("target"))
+                LiuyueChrono:SetSpecConfig(key.."Name",UnitName("target") or "")
+                caption()
+            end
+            LiuyueChrono:SetSpecConfig(key,v)
+            LiuyueChrono:SetSpecConfig(enabled,v~=7)
+            if gate then LiuyueChrono:SetSpecConfig(gate,v~=7) end
+        end}
+end
+
+function HealKit.Choice(key,title,order,labels,default,desc)
+    return {type="select",name=title,order=order,values=labels,desc=desc,
+        get=function() return cfg(key,default) end,
+        set=function(_,v)
+            v=tonumber(v)
+            if labels[v] then LiuyueChrono:SetSpecConfig(key,v) end
+        end}
+end
+function HealKit.Range(key,title,order,min,max,step,default,desc)
+    return {type="range",name=title,order=order,min=min,max=max,step=step,desc=desc,
+        get=function() return cfg(key,default) end,
+        set=function(_,v)
+            v=tonumber(v)
+            if v then LiuyueChrono:SetSpecConfig(key,math.max(min,math.min(max,v))) end
+        end}
+end
+
+-- 只从通过停疗、排除名单、职责及小队过滤的单位中挑选。不会向失效焦点直接施法。
+-- 记录的是已观察到的本人光环，提示一次不算成功。手动续期模式不会另找替代者。
+function HealKit.CareTarget(state,mode,units,spell,fallback)
+    local map,active,main,tank={},nil,nil,nil
+    local activeBlocked=false
+    local previous=state.mode
+    state.mode=mode
+    if previous~=mode then state.last=nil;state.nextTry=nil;state.misses=0 end
+    if mode==7 then return end
+    for _,unit in ipairs(units) do
+        local friendly=unit=="player" or (UnitIsConnected and UnitIsConnected(unit) and UnitIsFriend("player",unit))
+        if friendly and not UnitIsDeadOrGhost(unit) and HealKit.ProfileAllows(unit) then
+            local guid=UnitGUID(unit)
+            if guid then
+                local has=HealKit.HasAura(unit,spell,false,true)
+                if has then active=unit;state.last=guid end
+                if HealKit.Healable(unit,spell) then
+                    map[guid]=unit
+                    if GetPartyAssignment and GetPartyAssignment("MAINTANK",unit) then main=main or unit end
+                    if UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)=="TANK" then tank=tank or unit end
+                elseif has then activeBlocked=true end
+            end
+        end
+    end
+    if mode==8 then return map[cfg(state.key.."Guid")],active end
+    if mode==3 then return map[state.last],active end
+    if mode==2 then return map[UnitGUID("player")],active end
+    local useList=not LiuyueChronoCommunityDB or LiuyueChronoCommunityDB.showPriorityHealPanel~=false
+    local targets=useList and HealKit.GetPriorityTargets() or {}
+    if mode>=4 then
+        local entry=targets[mode-3]
+        return entry and map[entry.guid],active
+    end
+    for _,entry in ipairs(targets) do
+        if map[entry.guid] then return map[entry.guid],active end
+    end
+    local focus=UnitExists("focus") and map[UnitGUID("focus")]
+    if focus then return focus,active end
+    if active and not activeBlocked then state.outSince=nil; return active,active end
+    if activeBlocked then
+        state.outSince=state.outSince or GetTime()
+        if GetTime()-state.outSince<3 then return nil,active end
+    else state.outSince=nil end
+    local pick=main or tank or (fallback and map[UnitGUID(fallback)])
+    return pick,active
+end
+
+-- 缺失光环时先让其他治疗通过，再有限重试。按 GUID 隔离换人，避免一直占用推荐。
+function HealKit.Offer(state,unit,due)
+    local guid=unit and UnitGUID(unit)
+    if not due or not guid or guid~=state.offer then
+        state.nextTry,state.misses,state.offer,state.untilTime=nil,0,guid,nil
+    end
+    if not due or not guid then return false end
+    local now=GetTime()
+    if state.nextTry and now-state.nextTry>5 then state.misses=0 end
+    if state.untilTime and now<state.untilTime then return true end
+    if state.nextTry and now<state.nextTry then return false end
+    state.untilTime=now+0.85
+    state.misses=(state.misses or 0)+1
+    state.nextTry=now+(state.misses>=3 and 12 or 1.6)
+    return true
+end
+
+-- 按当前小队或团队规模决定群伤；每个 GUID 只统计一次。
+function HealKit.Pressure(pool)
+    if not UnitAffectingCombat("player") or not cfg("healBurst",true) then return false end
+    local raid=HealKit.GroupMode()=="raid"
+    local needed=raid and cfg("raidHurtCount",8) or cfg("partyHurtCount",3)
+    local line=cfg("burstHealPct",70)
+    for _,info in ipairs(pool) do
+        if info.pct<line then
+            needed=needed-1
+            if needed<=0 then return true end
+        end
+    end
+    return false
+end
+
+-- 设置变化时清掉该专精的上一条推荐，避免切换目标模式后继续使用旧宏。
+function HealKit.RefreshOnEdit(options,reset)
+    for _,option in pairs(options) do
+        local setter=option.set
+        if setter then
+            option.set=function(...)
+                setter(...)
+                reset()
+            end
+        end
+    end
+    return options
+end
+
+function HealKit.PressureOptions(t)
+    t.healBurst={type="toggle",name="群伤强化治疗",order=30,
+        desc="血线和受伤人数达到条件时提高治疗优先级。保留急救、技能开关和各自冷却限制。",
+        get=function() return cfg("healBurst",true) end,
+        set=function(_,v) LiuyueChrono:SetSpecConfig("healBurst",not not v) end}
+    t.burstHealPct=HealKit.Range("burstHealPct","群伤血线（%）",31,40,95,5,70,"低于此血线的队员计入群伤人数。")
+    t.partyHurtCount=HealKit.Range("partyHurtCount","小队群伤人数",32,1,5,1,3)
+    t.raidHurtCount=HealKit.Range("raidHurtCount","团队群伤人数",33,2,25,1,8)
 end

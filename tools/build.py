@@ -5,7 +5,7 @@ import hashlib,json,re
 root=Path(__file__).resolve().parents[1]
 out=root/'dist'
 out.mkdir(exist_ok=True)
-version='1.2.4'
+version='1.2.5'
 addons=['AzeUI','LiuyueChrono','LiuyueChrono_Review','LiuyueChrono_Gear','LiuyueChrono_Talents']
 def sources(name,extensions):
     entries={}

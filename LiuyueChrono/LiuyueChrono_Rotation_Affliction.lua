@@ -194,7 +194,7 @@ local function GetNextSpell()
     -- 脱战/无目标：补邪甲术、召宠物
     if not UnitExists("target") or not UnitCanAttack("player", "target") or UnitIsDeadOrGhost("target") then
         local armorRem = Util.Remain(CS:GetBuff("player", ID.FelArmor, "HELPFUL|PLAYER"), 1800)
-        if armorRem < 300 and cd(ID.FelArmor) <= win then
+        if armorRem < 300 and cd(ID.FelArmor) <= win and not (LiuyueChrono.Preparation and LiuyueChrono.Preparation:OtherArmor(true)) then
             return ID.FelArmor
         end
         if not (UnitExists("pet") and not UnitIsDead("pet")) and cd(ID.Felhunter) <= win then

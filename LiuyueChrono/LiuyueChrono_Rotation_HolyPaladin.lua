@@ -1,17 +1,4 @@
--- ============================================================
--- 奶骑（神圣圣骑士）治疗循环
--- ==========================================
--- 核心机制：圣光道标折射——道标挂在坦克(或焦点)上，治疗其他人
--- 时道标目标同步吃治疗量，因此决策围绕"道标在谁身上"展开：
--- 道标   焦点道标到期前自动补 > 道标目标特判（血肉成灰刷自己折射）
--- 震击   神圣震击：移动中危急瞬发救急 > 站桩CD好有缺口即用（暴击出圣光灌注）
--- 续航   神圣恳求(法力<回蓝线且无人危急) > 神启(法力<省蓝线且要读大光)
--- 大光   非道标坦克缺口 > 全场缺口最大者（≥圣光缺口）
--- 小闪   非道标坦克/近战小缺口，法术档位按道标目标血量缺口回选
--- 折射   道标在掉血且无人急需时，打地鼠奶掉血最多者让道标吃折射
--- 预读   全场安全时强制预读坦克/近战/自己（可关）
--- 脱战   同样参与治疗决策（掉血就奶，全队满血才回空转席）
--- ============================================================
+-- 奶骑。先抢救，再维护道标，按实际缺口治疗并保留折射和预读。
 local _, LiuyueChrono = ...
 LiuyueChrono.Rotations = LiuyueChrono.Rotations or {}
 
@@ -35,7 +22,7 @@ local S = {
     JudgementLight = 20271,   -- 圣光审判（施放ID）
     JudgementJustice = 53407, -- 公正审判（用户实测施放ID；IconID 236258）
     JudgementCD    = 53408,   -- 审判冷却查询ID（智慧/圣光共用）
-    SacredShield   = 53601,   -- 圣洁护盾（自施，HARMFUL 过滤器查询）
+    SacredShield   = 53601,   -- 圣洁护盾（本人施放的持续增益）
 }
 
 -- ==========================================
@@ -43,28 +30,6 @@ local S = {
 -- ==========================================
 
 -- ===== 治疗目标筛选（吸纳圣光之花 DRD_ZLMS_*，三治疗通用）=====
-local function TeamAllowed(unit)
-    if not UnitIsInMyRaid or not UnitIsInMyRaid(unit) then return true end
-    local n = tonumber(tostring(unit):match("raid(%d+)"))
-    if not n or not GetRaidRosterInfo then return true end
-    local sub = select(3, GetRaidRosterInfo(n))
-    if not sub then return true end
-    return LiuyueChrono:GetSpecConfig("healTeam" .. sub) ~= false
-end
-
-local function RoleAllowed(role)
-    local key = ({ TANK = "healRoleTank", MELEE = "healRoleMelee",
-                   RANGED = "healRoleRanged", HEALER = "healRoleHealer" })[role]
-    if not key then return true end
-    return LiuyueChrono:GetSpecConfig(key) ~= false
-end
-
-local function On(key)
-    return LiuyueChrono:GetSpecConfig(key) ~= false
-end
-
-
--- ===== 技能开关闸门（吸纳圣光之花面板）=====
 local GATE_KEY = {
     [S.HolyLight] = "enableHolyLight",
     [S.FlashLight] = "enableFlashLight",
@@ -79,31 +44,38 @@ local function Gate(spellId)
     return LiuyueChrono:GetSpecConfig(key) ~= false
 end
 
--- 目标筛选总闸（小队/职责）
-local function UnitAllowed(unit)
-    if not TeamAllowed(unit) then return false end
-    if UnitGroupRolesAssigned then
-        local r = UnitGroupRolesAssigned(unit)
-        if r == "TANK" and not On("healRoleTank") then return false end
-        if r == "HEALER" and not On("healRoleHealer") then return false end
-    end
-    return true
+local function AutoOption(key, id, default, name, desc, order)
+    return {
+        type = "toggle", name = name, desc = desc, order = order,
+        get = function()
+            local value = LiuyueChrono:GetSpecConfig(key)
+            if value == nil then value = default end
+            return value and Gate(id)
+        end,
+        set = function(_, value)
+            LiuyueChrono:SetSpecConfig(key, not not value)
+            LiuyueChrono:SetSpecConfig(GATE_KEY[id], not not value)
+        end,
+    }
 end
 
--- 候选资格 = 目标筛选通过 + 原 Healable 判定（替代直接调用 HK.Healable）
+-- 目标筛选总闸（小队/职责）
 local function HKHealable(unit, spell)
-    return UnitAllowed(unit) and HK.Healable(unit, spell)
+    return HK.Healable(unit, spell) and (not HK.ProfileAllows or HK.ProfileAllows(unit))
 end
 
 local function GetDefaultConfig()
     return {
+        healIntensity=2, emergencyPct=45, shockMode=1, directBeacon=true,
+        beaconMode=1, sacredMode=1, pullBeacon=6, pullSacred=4,
+        healBurst=true, burstHealPct=70, partyHurtCount=3, raidHurtCount=8,
         holyLightGap     = 4000,   -- 圣光术触发的血量缺口
         flashGap         = 2000,   -- 圣光闪现触发的血量缺口（不得≥大光缺口）
         holyLightPredict = 12000,  -- 圣光术预计治疗量（在途抵扣）
         flashPredict     = 5000,   -- 圣光闪现预计治疗量（在途抵扣）
         tankHealth       = 40000,  -- 坦克血量判定阈值
-        enableFlash      = false,  -- 允许用小闪（默认全程大光）
-        preCast          = true,   -- 全场安全时强制预读
+        enableFlash      = true,   -- 新配置允许小闪
+        preCast          = false,   -- 全场安全时强制预读
         debuffPreCast    = true,   -- 危险Debuff目标未掉血也预读
         autoBeaconFocus  = true,   -- 道标到期前自动给焦点补
         beaconEarly      = 1,      -- 道标提前补的秒数
@@ -118,7 +90,7 @@ local function GetDefaultConfig()
         enableHolyLight      = true,  -- 使用圣光术
         enableFlashLight     = true,  -- 使用圣光闪现
         enableHolyShock      = true,  -- 使用神圣震击
-        enableSacredShield   = true,  -- 使用圣盾术
+        enableSacredShield   = true,  -- 使用圣洁护盾
         enableBeacon         = true,  -- 自动维护道标
 
         -- ===== 治疗目标筛选 =====
@@ -140,10 +112,11 @@ end
 
 local function LoadFlag(key, default)
     local db = LiuyueChronoCommunityDB
-    if not db or type(db.specConfigs) ~= "table" then return default end
-    local cfg = db.specConfigs["holy_paladin"]
-    if type(cfg) ~= "table" or cfg[key] == nil then return default end
-    return cfg[key] == true
+    local cfg = db and db.specs and db.specs["holy_paladin"]
+    if cfg and cfg[key]~=nil then return cfg[key]==true end
+    local legacy = db and db.specConfigs and db.specConfigs["holy_paladin"]
+    if legacy and legacy[key]~=nil then return legacy[key]==true end
+    return default==true
 end
 local support40 = LoadFlag("support40BG", true)
 
@@ -160,9 +133,9 @@ local lastJudgeTime = 0
 do
     local judgeFrame = CreateFrame("Frame")
     judgeFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
-    judgeFrame:SetScript("OnEvent", function(_, _, unit, spellName)
+    judgeFrame:SetScript("OnEvent", function(_, _, unit, spellName, spellId)
         if not LiuyueChrono:IsSpecListening("holy_paladin") then return end
-        if unit == "player" and (spellName == (Util.SpellName(S.Judgement) or "智慧审判")
+        if unit == "player" and (spellId==S.Judgement or spellId==S.JudgementLight or spellId==S.JudgementJustice or spellName == (Util.SpellName(S.Judgement) or "智慧审判")
             or spellName == (Util.SpellName(S.JudgementLight) or "圣光审判")
             or spellName == (Util.SpellName(S.JudgementJustice) or "公正审判")) then
             lastJudgeTime = GetTime()
@@ -188,7 +161,7 @@ for i, unit in ipairs(UNITS) do
         -- /startattack 保底：读条间隙维持平砍（通用做法）
         HOLY_ACTIONS[#HOLY_ACTIONS + 1] = {
             id, "macro",
-            "/startattack\n/cast [@" .. unit .. ",help,nodead] " .. (Util.SpellName(spellId) or ""),
+            "/cast [@" .. unit .. ",help,nodead] " .. (Util.SpellName(spellId) or ""),
             GetSpellTexture(spellId),
         }
         seatOf[spellId] = seatOf[spellId] or {}
@@ -197,7 +170,7 @@ for i, unit in ipairs(UNITS) do
 end
 local NOOP_ID = 2000 + #HOLY_ACTIONS + 1
 HOLY_ACTIONS[#HOLY_ACTIONS + 1] = {
-    NOOP_ID, "macro", "/stopmacro\n/startattack", GetSpellTexture(6603),
+    NOOP_ID, "macro", "/stopmacro", GetSpellTexture(6603),
 }
 
 -- 神圣恳求/神启全局自身席（自身施法无目标，整表各一席；技能书查得到才建，
@@ -254,10 +227,14 @@ end
 -- 审判选择器决议：返回当前选择对应的审判席位（未学/无席位则 nil）；smart=智慧审判
 local function ResolveJudgeSeat()
     local choice = Cfg("judgementChoice", "smart")
-    if choice == "light" then return JUDGE_LIGHT_SEAT_ID
-    elseif choice == "wisdom" then return JUDGE_WISDOM_SEAT_ID
-    elseif choice == "justice" then return JUDGE_JUSTICE_SEAT_ID end
-    return JUDGE_WISDOM_SEAT_ID
+    local skills = LiuyueChrono.RotationSkills
+    local function pick(seat)
+        if seat and (not skills or not skills.Allowed or skills.Allowed("holy_paladin", seat)) then return seat end
+    end
+    if choice == "light" then return pick(JUDGE_LIGHT_SEAT_ID)
+    elseif choice == "wisdom" then return pick(JUDGE_WISDOM_SEAT_ID)
+    elseif choice == "justice" then return pick(JUDGE_JUSTICE_SEAT_ID) end
+    return pick(JUDGE_WISDOM_SEAT_ID) or pick(JUDGE_LIGHT_SEAT_ID)
 end
 
 -- 审判就绪：内部时间窗为主闸（施放成功后 8/10 秒内不推），CD 查询为辅闸
@@ -281,15 +258,6 @@ local function HasEnemyTarget()
 end
 
 -- 预扫描池取缺口
-local function GapOf(pool, unit)
-    if unit == "" then return 0 end
-    for _, info in ipairs(pool) do
-        if info.unit == unit then return info.gap end
-    end
-    return 0
-end
-
--- 玩家法力百分比（神圣恳求/神启续航决策用）
 local function ManaPct()
     local m = (UnitMana and UnitMana("player")) or (UnitPower and UnitPower("player")) or 0
     local mx = (UnitManaMax and UnitManaMax("player")) or (UnitPowerMax and UnitPowerMax("player")) or 0
@@ -297,307 +265,157 @@ local function ManaPct()
     return m / mx * 100
 end
 
--- 全单位池找自己挂出的道标（超距也算，道标折射不限距离判定的只有施法）
-local function FindBeaconUnit()
-    for _, unit in ipairs(UNITS) do
-        if UnitExists(unit) and HK.HasAura(unit, S.Beacon, false, true) then
-            return unit
-        end
-    end
-    return ""
-end
 
--- 道标该不该补到目标：无道标直接补；道标不在当前目标身上(战斗中换了落点)立即挪；否则看剩余时间是否进提前量
--- target 缺省 "focus"（保留旧行为）；优先治疗目标存在时传入 prio[1]，让道标优先落到优先目标
-local function BeaconRefreshDue(beaconUnit, target)
-    target = target or "focus"
-    if not Cfg("autoBeaconFocus", true) then return false end
-    if beaconUnit ~= "" then
-        -- 战斗中换了道标落点：道标还挂在旧单位上（剩余时间很久），但已不在当前目标身上。
-        -- 旧逻辑只看“道标还在不在”，导致新落点要等旧道标自然到期(~60秒)才补。
-        -- 这里加判：道标不在当前目标身上就立即把道标挪过去（道标瞬发，挪一次仅 1 GCD）。
-        if not UnitIsUnit(beaconUnit, target) then
-            return HKHealable(target, S.Beacon)
-        end
-        local early = Cfg("beaconEarly", 1)
-        if early <= 0 then return false end
-        local rem = HK.AuraRemain(beaconUnit, S.Beacon, false, true)
-        -- 时限读不出(-1)时不折腾，等真掉了再补
-        if rem == -1 or rem > early then return false end
-    end
-    return HKHealable(target, S.Beacon)
-end
-
+local beacon, sacred, illum, plea = {key="beaconMode"}, {key="sacredMode"}, {}, {}
 local function Decide(unitList)
-    local moving       = HK.IsMoving()
-    local cfgHLGap     = Cfg("holyLightGap", 4000)
-    local cfgFOLGap    = Cfg("flashGap", 2000)
-    if cfgFOLGap >= cfgHLGap then cfgFOLGap = math.floor(cfgHLGap / 2) end
-    local cfgFlash     = Cfg("enableFlash", false)
-    local cfgPreCast   = Cfg("preCast", true)
-    local cfgDebuffPre = Cfg("debuffPreCast", true)
-    local cfgDebuffs   = Cfg("specialDebuffs", false)
-    local cfgTankHP    = Cfg("tankHealth", 40000)
-    local cfgShock     = Cfg("useHolyShock", true)
-    local cfgMana      = Cfg("useManaRestore", true)
-    local cfgPlea      = Cfg("pleaManaPct", 60)
-    local cfgIll       = Cfg("illumManaPct", 40)
-    local cfgSacred    = Cfg("autoSacredShield", true)
-
-    local beaconUnit = FindBeaconUnit()
-
-    -- 优先治疗目标解析（GUID→unit，按面板优先级排序；未设/不在团则空）
-    local prio = HK.ResolvePriorityUnits(unitList)
-    local prioSet = {}
-    for _, u in ipairs(prio) do prioSet[u] = true end
-    -- 道标优先落点：优先目标[1] 优先（可施法），否则焦点兜底
-    local beaconTarget = "focus"
-    if prio[1] and HKHealable(prio[1], S.Beacon) then
-        beaconTarget = prio[1]
+    local moving = HK.IsMoving()
+    local bigGap = Cfg("holyLightGap",4000)
+    local smallGap = Cfg("flashGap",2000)
+    if smallGap>=bigGap then smallGap=math.floor(bigGap/2) end
+    local strength=Cfg("healIntensity",2)
+    local factor=({1.35,1,0.75})[strength] or 1
+    bigGap,smallGap=bigGap*factor,smallGap*factor
+    local function available(spell)
+        return Gate(spell) and HK.ReadyRank(spell)
     end
-
-    -- 优先级1：道标补位（优先目标[1] > 焦点）
-    if BeaconRefreshDue(beaconUnit, beaconTarget) then
-        if Gate(S.Beacon) then return Seat(S.Beacon, beaconTarget) end
-    end
-
-    -- 预扫描：最大血量单位（坦克候选）
-    local maxHPUnit, maxHP = "", 0
-    for _, unit in ipairs(unitList) do
-        if UnitExists(unit) then
-            local hp = UnitHealthMax(unit)
-            if hp > maxHP then maxHP, maxHPUnit = hp, unit end
-        end
-    end
-
-    -- 射程内单位池 + 特殊目标提取
-    local pool = {}
-    local incinerateUnit, tocDebuffUnit, selfUnit = "", "", ""
-    for _, unit in ipairs(unitList) do
-        if HKHealable(unit, S.FlashLight) then
-            pool[#pool + 1] = { unit = unit, hpMax = UnitHealthMax(unit), gap = HK.HealthGap(unit, tracker) }
-            if UnitIsUnit(unit, "player") then selfUnit = unit end
-            if cfgDebuffs then
-                if incinerateUnit == "" and HK.HasIncinerateFlesh(unit) then incinerateUnit = unit end
-                if tocDebuffUnit == "" and HK.HasDangerDebuff(unit) then tocDebuffUnit = unit end
-            end
-        end
-    end
-
-    -- 角色归类 + 三档候选：大光缺口/小闪缺口/任意掉血（折射打地鼠）
-    -- 顺带收集：震击候选（掉血最多者）与全场最低血线百分比（恳求安全窗用）
-    local tanks = {}
-    local meleeUnit, meleeGap = "", 0
-    local hlBestUnit, hlBestGap = "", 0
-    local folBestUnit, folBestGap = "", 0
-    local anyCutUnit, anyCutGap = "", 0
-    local shockBestUnit, shockBestGap = "", 0
-    local emergPct = 100
-    for _, info in ipairs(pool) do
-        local unit, gap = info.unit, info.gap
-        -- 优先治疗目标缺口加权 ×1.5：同等条件下优先目标排到候选首位（大光/小闪/震击/打地鼠）；
-        -- emergPct 仍用原始 gap，不因加权误判危急（影响恳求安全窗）
-        local wgap = prioSet[unit] and (gap * 1.5) or gap
-        local role = HK.GuessRole(unit, maxHPUnit, UnitHealthMax(unit), cfgTankHP)
-        if role == "TANK" and #tanks < 3 then
-            tanks[#tanks + 1] = unit
-        elseif role == "MELEE" and wgap > meleeGap then
-            meleeUnit, meleeGap = unit, wgap
-        end
-        if wgap > shockBestGap then shockBestUnit, shockBestGap = unit, wgap end
-        if info.hpMax > 0 then
-            local pct = (info.hpMax - gap) / info.hpMax * 100
-            if pct < emergPct then emergPct = pct end
-        end
-        if unit ~= beaconUnit then
-            if not moving and wgap >= cfgHLGap and wgap > hlBestGap then
-                hlBestUnit, hlBestGap = unit, wgap
-            end
-            local folThreshold = cfgPreCast and 1 or cfgFOLGap
-            if not moving and wgap >= folThreshold and wgap > folBestGap then
-                folBestUnit, folBestGap = unit, wgap
-            end
-            if wgap >= 1 and wgap > anyCutGap then
-                anyCutUnit, anyCutGap = unit, wgap
-            end
-        end
-    end
-
-    local beaconDiff = (beaconUnit ~= "") and HK.HealthGap(beaconUnit, tracker) or 0
-
-    -- 神圣震击：瞬发优先位（候选在归类循环里收集）。缺口达小闪档位即用，
-    -- 暴击触发圣光灌注加速下一口大光；移动中是唯一的加血手段直接交，
-    -- 站桩只接中等缺口（<大光线），重度掉血的 GCD 留给圣光术；
-    -- 危急读条靠震击瞬发特性自然兜住（移动+大缺口也交）
-    if cfgShock and HK.SpellReady(S.HolyShock) and shockBestUnit ~= ""
-        and shockBestGap >= cfgFOLGap and (moving or shockBestGap < cfgHLGap) then
-        if Gate(S.HolyShock) then return Seat(S.HolyShock, shockBestUnit) end
-    end
-
-    -- 折射档位选择：道标缺口够大光就丢大光，否则按开关选小闪
-    local function RefractionSpell()
-        if beaconDiff >= cfgHLGap then return S.HolyLight end
-        return cfgFlash and S.FlashLight or S.HolyLight
-    end
-
-    -- 优先级2：血肉成灰特判（道标不在他身上时直接大光）
-    if cfgDebuffs and incinerateUnit ~= "" and beaconUnit ~= incinerateUnit and not moving then
-        if Gate(S.HolyLight) then return Seat(S.HolyLight, incinerateUnit) end
-    end
-
-    -- 优先级3：有道标时的照顾链
-    if beaconUnit ~= "" then
-        -- 非道标坦克的大光
-        if not moving then
-            for _, tank in ipairs(tanks) do
-                if tank ~= beaconUnit and GapOf(pool, tank) >= cfgHLGap then
-                    if Gate(S.HolyLight) then return Seat(S.HolyLight, tank) end
+    local flash=Cfg("enableFlash",true) and available(S.FlashLight) and S.FlashLight
+    local big=available(S.HolyLight) and S.HolyLight or flash
+    local small=flash or big
+    local shockMode=Cfg("shockMode",1)
+    local shock=Cfg("useHolyShock",true) and available(S.HolyShock)
+    local directBeacon=Cfg("directBeacon",true)
+    local critical=Cfg("emergencyPct",45)
+    local prep=Cfg("preCast",false)
+    local special=Cfg("specialDebuffs",false)
+    local pool,priority={},{}
+    local mode=HK.CareMode("beaconMode","autoBeaconFocus","enableBeacon")
+    local who,active=HK.CareTarget(beacon,mode,unitList,S.Beacon)
+    for _,unit in ipairs(HK.ResolvePriorityUnits(unitList)) do priority[unit]=true end
+    local selfUnit,mainTank,melee,incinerate,danger,lowest,marked
+    local tankHP=Cfg("tankHealth",40000)
+    for _,unit in ipairs(unitList) do
+        if HKHealable(unit,S.FlashLight) then
+            local max=UnitHealthMax(unit)
+            if max>0 then
+                local gap=HK.HealthGap(unit,tracker)
+                local pct=100*(1-gap/max)
+                local role=UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
+                local tank=(GetPartyAssignment and GetPartyAssignment("MAINTANK",unit)) or role=="TANK"
+                if not role or role=="NONE" then tank=tank or HK.GuessRole(unit,nil,max,tankHP)=="TANK" end
+                local info={unit=unit,gap=gap,pct=pct,tank=tank,score=gap*(priority[unit] and 1.5 or 1)}
+                pool[#pool+1]=info
+                if UnitIsUnit(unit,"player") then selfUnit=unit end
+                if unit==active or (mode==7 and HK.HasAura(unit,S.Beacon,false,true)) then marked=info end
+                if gap>0 and (not lowest or pct<lowest.pct or (pct==lowest.pct and gap>lowest.gap)) then lowest=info end
+                if special then
+                    if HK.HasIncinerateFlesh(unit) then incinerate=unit end
+                    if HK.HasDangerDebuff(unit) then danger=danger or unit end
                 end
             end
         end
-        -- 全场缺口最大者的大光
-        if hlBestUnit ~= "" then
-            if Gate(S.HolyLight) then return Seat(S.HolyLight, hlBestUnit) end
+    end
+    local best,urgent,relay
+    for _,i in ipairs(pool) do
+        if i~=marked then
+            relay=relay or i.unit
+            if i.tank then mainTank=mainTank or i.unit
+            elseif not melee and HK.GuessRole(i.unit,nil,0,tankHP)=="MELEE" then melee=i.unit end
+            if i.gap>0 and (not best or i.score>best.score) then best=i end
         end
-        -- 坦克/近战的小缺口（档位随道标血量回选）
-        if not moving then
-            for _, tank in ipairs(tanks) do
-                if tank ~= beaconUnit and GapOf(pool, tank) >= cfgFOLGap then
-                    return Seat(RefractionSpell(), tank)
-                end
-            end
-            if meleeUnit ~= "" and meleeGap >= cfgFOLGap then
-                return Seat(RefractionSpell(), meleeUnit)
-            end
+        if i.gap>0 and (directBeacon or i~=marked) and (not urgent or i.pct<urgent.pct) then urgent=i end
+    end
+    local transferUnit=mainTank or melee or (selfUnit and (not marked or selfUnit~=marked.unit) and selfUnit) or relay
+    local burst=HK.Pressure(pool)
+    local sm=HK.CareMode("sacredMode","autoSacredShield","enableSacredShield")
+    local target,shield=HK.CareTarget(sacred,sm,unitList,S.SacredShield,mainTank)
+    local function heal(unit,spell)
+        if unit and spell and not moving and HK.Healable(unit,spell) then return Seat(spell,unit) end
+    end
+    local function rescue(i)
+        if not i then return end
+        if shock and HK.Healable(i.unit,S.HolyShock) then return Seat(S.HolyShock,i.unit) end
+        return heal(i.unit,big)
+    end
+    -- 先按实际血线救命，再考虑折射、优先权重和维护。关闭直接治疗时仍可通过其他人折射。
+    if urgent and urgent.pct<=critical then
+        local action=rescue(urgent)
+        if action then return action end
+    end
+    if marked and marked.pct<=critical and not directBeacon then
+        local action=heal(best and best.unit or transferUnit,big)
+        if action then return action end
+    end
+    if incinerate then
+        local u=incinerate
+        if marked and marked.unit==u and not directBeacon then u=best and best.unit or transferUnit end
+        local action=heal(u,big)
+        if action then return action end
+    end
+
+    local early=Cfg("beaconEarly",1)
+    local remaining=active and HK.AuraRemain(active,S.Beacon,false,true) or 0
+    local due=who and (who~=active or (early>0 and remaining>=0 and remaining<=early))
+    if not due then
+        beacon.wait=nil
+        HK.Offer(beacon,nil,false)
+    elseif HK.PullWindow("pullBeacon",6) and available(S.Beacon) then
+        local now=GetTime()
+        if not lowest or lowest.pct>=70 then
+            beacon.wait=nil
+        elseif not beacon.wait or beacon.waitTarget~=UnitGUID(who) then
+            beacon.wait,beacon.waitTarget=now,UnitGUID(who)
         end
-        -- 折射打地鼠：道标在掉血，奶别人让道标吃折射
-        if beaconDiff > 0 then
-            if anyCutUnit ~= "" then
-                return Seat(RefractionSpell(), anyCutUnit)
-            end
-            if cfgDebuffs and cfgDebuffPre and tocDebuffUnit ~= ""
-                and tocDebuffUnit ~= beaconUnit and not moving then
-                return Seat(RefractionSpell(), tocDebuffUnit)
-            end
-            if not moving then
-                for _, tank in ipairs(tanks) do
-                    if tank ~= beaconUnit and GapOf(pool, tank) >= 1 then
-                        return Seat(RefractionSpell(), tank)
-                    end
-                end
-                if meleeUnit ~= "" and meleeGap >= 1 then
-                    return Seat(RefractionSpell(), meleeUnit)
-                end
-            end
-            return Seat(RefractionSpell(), (selfUnit ~= "") and selfUnit or "player")
+        -- 中度群伤给第一口治疗留时间，普通掉血不推迟首挂或续标。
+        if not beacon.wait or now-beacon.wait>=1.6 then
+            if HK.Offer(beacon,who,true) then return Seat(S.Beacon,who) end
         end
     end
 
-    -- 血肉成灰的正是道标目标：刷自己折射给他
-    if cfgDebuffs and incinerateUnit ~= "" and beaconUnit == incinerateUnit and not moving then
-        return Seat(S.HolyLight, (selfUnit ~= "") and selfUnit or "player")
+    local candidate=best
+    if directBeacon and marked and marked.gap>0 and (not candidate or marked.pct<70 and marked.pct<candidate.pct) then
+        candidate=marked
     end
-
-    -- 续航窗口：无人急需抢救且低蓝才触发。神启=正排队大光时开（下三口免费）；
-    -- 恳求=全队最低血线≥50%的安全窗才开（期间治疗量减半，血线紧张绝不交）
-    if cfgMana then
-        local mp = ManaPct()
-        local tankNeedHL = false
-        for _, tank in ipairs(tanks) do
-            if GapOf(pool, tank) >= cfgHLGap then tankNeedHL = true break end
-        end
-        if ILLUM_SEAT_ID and mp < cfgIll and (hlBestUnit ~= "" or tankNeedHL)
-            and HK.SpellReady(S.DivineIllum)
-            and not HK.HasAura("player", S.DivineIllum, false, false) then
-            return ILLUM_SEAT_ID
-        end
-        if PLEA_SEAT_ID and mp < cfgPlea and emergPct >= 50
-            and HK.SpellReady(S.DivinePlea)
-            and not HK.HasAura("player", S.DivinePlea, false, false) then
-            return PLEA_SEAT_ID
-        end
+    if shock and shockMode~=3 and candidate and candidate.gap>=smallGap
+        and (moving or shockMode==2 or candidate.gap<bigGap or burst)
+        and HK.Healable(candidate.unit,S.HolyShock) then
+        return Seat(S.HolyShock,candidate.unit)
     end
-
-    -- 优先级4：无人急需大光时的常规选择
-    if folBestUnit ~= "" then
-        local spell = (folBestGap >= cfgHLGap) and S.HolyLight
-            or (cfgFlash and S.FlashLight or S.HolyLight)
-        return Seat(spell, folBestUnit)
+    if Cfg("useManaRestore",true) and UnitAffectingCombat("player") then
+        local mp=ManaPct()
+        local wantIllum=not moving and big==S.HolyLight and lowest and (burst or
+            (mp<Cfg("illumManaPct",40) and lowest.gap>=bigGap))
+        if ILLUM_SEAT_ID and HK.Offer(illum,"player",wantIllum and HK.ReadyRank(S.DivineIllum)
+            and not HK.HasAura("player",S.DivineIllum,false,false)) then return ILLUM_SEAT_ID end
+        local safe=not burst and (not lowest or lowest.pct>=math.max(65,critical))
+        if PLEA_SEAT_ID and HK.Offer(plea,"player",safe and mp<Cfg("pleaManaPct",60)
+            and HK.ReadyRank(S.DivinePlea) and not HK.HasAura("player",S.DivinePlea,false,false)) then return PLEA_SEAT_ID end
     end
-
-    -- 危险Debuff目标预读（可配未掉血也刷）
-    if cfgDebuffs and tocDebuffUnit ~= "" and tocDebuffUnit ~= beaconUnit and not moving then
-        local gap = cfgDebuffPre and 10000 or GapOf(pool, tocDebuffUnit)
-        local threshold = cfgDebuffPre and 1 or cfgFOLGap
-        if gap >= threshold then
-            return Seat(cfgFlash and S.FlashLight or S.HolyLight, tocDebuffUnit)
+    if not moving and big then
+        -- 多人受伤时照顾非道标目标。只有道标受伤时可直接治疗，避免对满血自己空读。
+        local i=candidate
+        local transfer=marked and marked.gap or 0
+        local gap=math.max(i and i.score or 0,transfer)
+        if gap>=smallGap or (gap>0 and (prep or burst)) then
+            local u=i and i.unit or transferUnit
+            local action=heal(u,(gap>=bigGap or burst) and big or small)
+            if action then return action end
+        end
+        if danger and Cfg("debuffPreCast",true) and (directBeacon or not marked or danger~=marked.unit) then
+            return Seat(small,danger)
         end
     end
-
-    -- ============ 填充位：圣洁护盾维护 / 审判（不挤占上方任何治疗优先级）============
-    -- 放在常规治疗（优先级1-4）之后、空闲预读之前：真实缺口永远优先，
-    -- 仅在否则要空转/预读的 GCD 上补维护技能。
-    -- 圣洁护盾（10-21 用户反馈盾总落自己·根因修复）：盾优先给坦克/副坦，不再套自己。
-    -- 目标优先级：① 优先治疗目标 prio[1]（用户面板指定·最准）> ② 自动识别的非自己坦克
-    --   > ③ 坦克兜底：全场血量最高的前2个“非自己”单位（主坦+副坦）> ④ 自己（单刷/全DPS）。
-    -- ③ 是关键：GuessRole 是纯血量启发式，血DK被当近战、战士血量不够阈值、毕业奶骑自己血量
-    --   盖过坦克(maxHealthUnit)时，真坦克进不了 tanks → 旧逻辑直接落回自己(Healable("player")永真)。
-    --   “坦克几乎总是全场最高血的非自己单位”，class-agnostic、不依赖血量绝对阈值，稳给到坦克。
-    -- 选“第一个盾掉了的候选”：主坦盾在身时自动轮到副坦，双坦都能覆盖。
-    -- 盾 buff 检测沿用时光服 HARMFUL 口径（同 Protection.lua）；掉了就补、瞬发可移动、脱战也补。
-    -- cfgSacred=false（“自动圣洁护盾”开关关）时整块跳过，由用户自己手动上。
-    if cfgSacred and HK.SpellReady(S.SacredShield) then
-        local function NeedShield(u)
-            return u ~= "" and HKHealable(u, S.SacredShield)
-                and Util.Remain(CS:GetBuff(u, S.SacredShield, "HARMFUL"), 60) <= 0
-        end
-        -- ① 优先治疗目标（用户面板指定，最准）
-        if prio[1] and NeedShield(prio[1]) then return Seat(S.SacredShield, prio[1]) end
-        -- ② 自动识别的非自己坦克（跳过自己，防高血奶骑被误判 TANK 后落回自己）
-        for _, tk in ipairs(tanks) do
-            if not UnitIsUnit(tk, "player") and NeedShield(tk) then return Seat(S.SacredShield, tk) end
-        end
-        -- ③ 坦克兜底：非自己里血量最高的前2个（主坦+副坦），选第一个盾掉了的
-        local t1, t1hp, t2, t2hp = "", 0, "", 0
-        for _, info in ipairs(pool) do
-            if not UnitIsUnit(info.unit, "player") then
-                if info.hpMax > t1hp then t2, t2hp, t1, t1hp = t1, t1hp, info.unit, info.hpMax
-                elseif info.hpMax > t2hp then t2, t2hp = info.unit, info.hpMax end
-            end
-        end
-        if NeedShield(t1) then return Seat(S.SacredShield, t1) end
-        if NeedShield(t2) then return Seat(S.SacredShield, t2) end
-        -- ④ 自己兜底（单刷/全DPS且都不可治疗时，给自己是正解）
-        local selfU = (selfUnit ~= "") and selfUnit or "player"
-        if NeedShield(selfU) then return Seat(S.SacredShield, selfU) end
+    local rem=shield and HK.AuraRemain(shield,S.SacredShield,false,true) or 0
+    local refresh=target and (target~=shield or (rem>=0 and rem<=2))
+    if HK.Offer(sacred,target,refresh and HK.PullWindow("pullSacred",4) and available(S.SacredShield)) then
+        return Seat(S.SacredShield,target)
     end
-    -- 审判：战斗中有存活敌目标且 CD 就绪时作低优先级 GCD 填充（智慧审判回蓝团队受益）；
-    -- 限战斗内——脱战打审判会误引怪，奶骑无输出职责不冒这个险
-    if Util.InCombat() and HasEnemyTarget() and JudgeReady() then
-        return ResolveJudgeSeat()
+    if Util.InCombat() and HasEnemyTarget() and JudgeReady() then return ResolveJudgeSeat() end
+    if prep and small and not moving then
+        local fallback=mainTank or melee or (selfUnit and (not marked or selfUnit~=marked.unit) and selfUnit)
+        if fallback then return Seat(small,fallback) end
     end
-
-    -- 优先级5：全场安全的空闲预读（坦克 > 近战 > 自己，跳过道标目标）
-    if cfgPreCast and not moving then
-        for _, tank in ipairs(tanks) do
-            if tank ~= beaconUnit then
-                return Seat(cfgFlash and S.FlashLight or S.HolyLight, tank)
-            end
-        end
-        if meleeUnit ~= "" and meleeUnit ~= beaconUnit then
-            return Seat(cfgFlash and S.FlashLight or S.HolyLight, meleeUnit)
-        end
-        if beaconUnit ~= "player" then
-            return Seat(cfgFlash and S.FlashLight or S.HolyLight, "player")
-        end
-    end
-
     return NOOP_ID
 end
-
--- ==========================================
--- 注册
--- ==========================================
 
 local function OPT_FOHL()
     local t = {}
@@ -610,10 +428,6 @@ local function OPT_FOHL()
     end
     t.hdrSkill = { type = "header", name = "【技能开关】", order = 40 }
     T("enableHolyLight", "使用圣光术", nil, 41)
-    T("enableFlashLight", "使用圣光闪现", nil, 42)
-    T("enableHolyShock", "使用神圣震击", nil, 43)
-    T("enableSacredShield", "使用圣盾术", nil, 44)
-    T("enableBeacon", "自动维护道标", nil, 45)
     t.hdrTarget = { type = "header", name = "【治疗目标筛选】", order = 60 }
     T("healRoleTank", "治疗坦克职责", nil, 61)
     T("healRoleMelee", "治疗近战 DPS", nil, 62)
@@ -635,7 +449,7 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
     meta = {
         class = "PALADIN", tab = 1, order = 1, label = "奶骑",
         sqw = 400, sqwLabel = "法系400",
-        healer = true,
+        healer = true, idleAction = NOOP_ID,
         keyTalents = {
             { tab = 1, spellID = 53563, name = "圣光道标" },
             { tab = 1, spellID = 20216, name = "神恩术" },
@@ -664,20 +478,8 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
                 get = function() return LiuyueChrono:GetSpecConfig("flashGap") or 2000 end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("flashGap", v) end,
             },
-            enableFlash = {
-                type = "toggle", name = "允许圣光闪现",
-                desc = "默认全程大圣光；开启后小缺口档位可用闪现（道标折射档位仍优先大光）",
-                order = 4,
-                get = function() return LiuyueChrono:GetSpecConfig("enableFlash") end,
-                set = function(_, v) LiuyueChrono:SetSpecConfig("enableFlash", v) end,
-            },
-            autoBeaconFocus = {
-                type = "toggle", name = "自动焦点道标",
-                desc = "无道标或道标即将结束时自动给焦点补圣光道标",
-                order = 5,
-                get = function() return LiuyueChrono:GetSpecConfig("autoBeaconFocus") end,
-                set = function(_, v) LiuyueChrono:SetSpecConfig("autoBeaconFocus", v) end,
-            },
+            enableFlash = AutoOption("enableFlash", S.FlashLight, true, "允许圣光闪现",
+                "小缺口允许使用圣光闪现，关闭后保留大光治疗方式。", 4),
             beaconEarly = {
                 type = "range", name = "道标提前秒数",
                 desc = "道标结束前多少秒开始补（0=掉完才补，默认1）",
@@ -713,26 +515,14 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
                 get = function() return LiuyueChrono:GetSpecConfig("support40BG") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("support40BG", v) end,
             },
-            useHolyShock = {
-                type = "toggle", name = "使用神圣震击",
-                desc = "瞬发救急+圣光灌注：移动中有人掉血直接交；站桩时CD好且有人缺口≥小闪线（<大光线）就用",
-                order = 11,
-                get = function() return LiuyueChrono:GetSpecConfig("useHolyShock") end,
-                set = function(_, v) LiuyueChrono:SetSpecConfig("useHolyShock", v) end,
-            },
+            useHolyShock = AutoOption("useHolyShock", S.HolyShock, true, "使用神圣震击",
+                "按神圣震击策略和急救血线使用，关闭后所有策略均跳过。", 11),
             useManaRestore = {
                 type = "toggle", name = "自动续航（恳求/神启）",
-                desc = "低蓝自动开续航：神启=要读大光时开（下三口免费）；恳求=全队最低血线≥50%的安全窗才开（期间治疗量减半）",
+                desc = "战斗中低蓝读大光或群伤时优先神启。非群伤且全队预计血线至少65%才开恳求。",
                 order = 12,
                 get = function() return LiuyueChrono:GetSpecConfig("useManaRestore") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useManaRestore", v) end,
-            },
-            autoSacredShield = {
-                type = "toggle", name = "自动圣洁护盾",
-                desc = "开启后循环自动给坦克（无坦克时给自己）维护圣洁护盾，掉了就补；关闭后循环不再推荐圣洁护盾，由你自己手动上盾",
-                order = 12.5,
-                get = function() return LiuyueChrono:GetSpecConfig("autoSacredShield") ~= false end,
-                set = function(_, v) LiuyueChrono:SetSpecConfig("autoSacredShield", v) end,
             },
             pleaManaPct = {
                 type = "range", name = "恳求法力线",
@@ -761,7 +551,7 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
             },
             showPriorityHealPanel = {
                 type = "toggle", name = "优先治疗目标（开关）",
-                desc = "开关(面板+功能二合一)：开=显示面板且优先治疗生效；关=隐藏面板且停用优先治疗(名单保留、重开即恢复)。小面板（3 槽，选中目标点击添加）；道标优先给优先目标[1]，大光/小闪/震击缺口对优先目标加权，仅治疗专精显示",
+                desc = "开关(面板+功能二合一)：开=显示面板且优先治疗生效；关=隐藏面板且停用优先治疗(名单保留、重开即恢复)。小面板（3 槽，选中目标点击添加）；道标自动模式优先选名单中首个有效目标，大光/小闪/震击缺口对优先目标加权，仅治疗专精显示",
                 order = 15.5,
                 get = function() return LiuyueChronoCommunityDB and LiuyueChronoCommunityDB.showPriorityHealPanel ~= false end,
                 set = function(_, v)
@@ -803,12 +593,29 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
             },
             hpNote = {
                 type = "description",
-                name = "|cFF888888说明：道标折射玩法——道标挂坦克，治疗其他人时坦克同步吃治疗。焦点设好主坦后自动维护道标。脱战同样参与治疗，掉血就奶。神圣震击瞬发救急+灌注加速；低蓝自动恳求/神启续航。战斗空闲时自动补圣洁护盾、有敌对目标补审判（智慧审判回蓝）。|r",
+                name = "|cFF888888道标与圣洁护盾分别选人。自动模式优先名单，其次友方焦点和坦克。急救优先于补标。关闭强制预读可减少满血时的圣光术。|r",
                 order = 16, fontSize = "medium",
             },
         }
+t.autoBeaconFocus=HK.CareOption("beaconMode","autoBeaconFocus","enableBeacon","圣光道标目标",5)
+        t.autoSacredShield=HK.CareOption("sacredMode","autoSacredShield","enableSacredShield","圣洁护盾目标",12.5)
+        t.shockMode=HK.Choice("shockMode","神圣震击策略",11.1,{"常规","积极","仅急救"},1,
+            "常规用于急救、移动及中等缺口，积极优先使用瞬发，仅急救只在达到急救血线时使用。")
+        t.emergencyPct=HK.Range("emergencyPct","急救血线（%）",11.2,20,65,5,45,
+            "按扣除在途治疗后的预计血线先救最低者，优先瞬发震击。")
+        t.directBeacon={type="toggle",name="允许直接治疗道标",order=6.1,
+            desc="危急或只有道标目标掉血时可直接治疗。关闭时通过治疗其他人折射。",
+            get=function() return Cfg("directBeacon",true) end,
+            set=function(_,v) LiuyueChrono:SetSpecConfig("directBeacon",not not v) end}
+        t.healIntensity=HK.Choice("healIntensity","治疗强度",2.5,{"节蓝","正常","积极"},2,
+            "节蓝提高35%缺口阈值，积极降低25%。急救血线和强制预读独立生效。")
+        t.pullBeacon=HK.Range("pullBeacon","倒数道标（秒）",17,0,12,0.5,6,"仅在开怪倒数中生效，0 表示倒数期间不补。")
+        t.pullSacred=HK.Range("pullSacred","倒数圣洁护盾（秒）",18,0,12,0.5,4,"仅在开怪倒数中生效，0 表示倒数期间不补。")
+        HK.PressureOptions(t)
         for k, v in pairs(OPT_FOHL()) do t[k] = v end
-        return t
+        return HK.RefreshOnEdit(t,function()
+            lastSeatID,lastCalcTime=nil,GetTime()-1
+        end)
     end,
 
     GetNextSpell = function()
@@ -820,7 +627,11 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
             GCD = Util.GCDCover(GCD)
         end
         local now = GetTime()
-        if (now - lastCalcTime >= 0.5) and (GCD <= Util.CastWindow()) then
+        if (lastSeatID and lastSeatID~=NOOP_ID and lastSeatID<=2000+#UNITS*MACRO_COUNT
+            and not Gate(MACRO_SPELLS[(lastSeatID-2001)%MACRO_COUNT+1])) then
+            lastSeatID,lastCalcTime=nil,now-0.5
+        end
+        if now-lastCalcTime>=0.25 and GCD<=Util.CastWindow() then
             lastCalcTime = now
             -- 分组形态走 HK.GroupMode()：原先直接问 GetNumRaidMembers /
             -- GetNumPartyMembers，这两个 API 在 5.0.4 就被移除了，当前环境恒为 nil
@@ -836,7 +647,7 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
                 unitList = { "player", "focus" }
             end
             -- 不治疗名单/停疗光环过滤（返回子集，席位口径不变）
-            unitList = HK.FilterUnits(unitList)
+            unitList = HK.DistinctUnits(HK.FilterUnits(unitList))
             lastSeatID = Decide(unitList)
         end
         return lastSeatID or NOOP_ID

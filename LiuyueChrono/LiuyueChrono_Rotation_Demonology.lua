@@ -276,7 +276,7 @@ local function GetNextSpell()
             return S.SummonGuard
         end
         local felArmorRaw = Util.Remain(CS:GetBuff("player", S.FelArmor, "HELPFUL|PLAYER"), 999)
-        if felArmorRaw < 600 then
+        if felArmorRaw < 300 and not (LiuyueChrono.Preparation and LiuyueChrono.Preparation:OtherArmor(true)) then
             return S.FelArmor
         end
         if (hasLtGlyph and (not hasLtBuff or LTDur <= 5)) or manaPercent <= 85 then

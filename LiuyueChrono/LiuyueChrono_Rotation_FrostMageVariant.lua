@@ -139,6 +139,92 @@ local function countUnit(u)
     if snowBoss[pack.enc] and apl:GetHPPercent(u) > 15 then pack.healthy=pack.healthy+1 end
 end
 
+-- 远程候选按 GUID 合并。只有能确认聚在一起的目标才触发智能暴风雪。
+-- 近身技能独立以玩家为中心检查，未进战和受控单位即使不计数也必须挡住群攻。
+local ranged={at=-1,seen={},points={}}
+local function position(u)
+    if not UnitPosition then return end
+    local ok,x,y,z,map=pcall(UnitPosition,u)
+    if ok and type(x)=="number" and type(y)=="number" and (x~=0 or y~=0) then return x,y,map end
+end
+local function rangeUnit(u)
+    if not UnitExists(u) or UnitIsDeadOrGhost(u) or not UnitCanAttack("player",u) then return end
+    local g=UnitGUID(u)
+    if not g or ranged.seen[g] then return end
+    local x,y,map=position(u)
+    local distance,forward
+    if x and ranged.x and ranged.map==map then
+        local dx,dy=x-ranged.x,y-ranged.y
+        distance=math.sqrt(dx*dx+dy*dy)
+        if ranged.facing then
+            forward=distance==0 or dx*math.cos(ranged.facing)+dy*math.sin(ranged.facing)>=distance*0.7071
+        end
+    end
+    local strict=LiuyueChrono.Util.WithinYardsStrict
+    local close,ring,wide
+    if distance then
+        wide,close,ring=distance<=40,distance<=8,distance<=5
+    else
+        close=strict(u,8)
+        ring=close and strict(u,5)
+        wide=close or strict(u,40)
+        if not wide and IsSpellInRange then
+            local name,_,_,_,_,max=GetSpellInfo(42842)
+            wide=name and max and max<=40 and IsSpellInRange(name,u)==1
+        end
+    end
+    local bad=not UnitAffectingCombat(u) or controlled(u)
+    if bad then
+        if close or (distance and distance<=10) or (not distance and (not wide or strict(u,10))) then ranged.unsafe=true end
+        if wide or not distance then ranged.snowUnsafe=true end
+        return
+    end
+    if not wide or apl:IsAOEIgnoredUnit(u) or apl:GetHPPercent(u)<=15 then return end
+    local policy=LiuyueChrono.TargetPolicy
+    if policy and policy.CountsForAoe and not policy:CountsForAoe(UnitName(u),u) then return end
+    ranged.seen[g]=true
+    ranged.n=ranged.n+1
+    if close then
+        ranged.near=ranged.near+1
+        if forward==true or (forward==nil and g==ranged.guid) then ranged.cone=true end
+    end
+    if ring then ranged.ring=true end
+    if x and y then
+        local i=ranged.located+1
+        local point=ranged.points[i] or {}
+        point.x,point.y,point.map=x,y,map
+        ranged.points[i],ranged.located=point,i
+    end
+end
+function FV:RangedPack()
+    local now,g=GetTime(),UnitGUID("target")
+    if ranged.guid==g and now-ranged.at<0.12 then return ranged end
+    ranged.guid,ranged.at=g,now
+    ranged.n,ranged.near,ranged.located=0,0,0
+    ranged.unsafe,ranged.snowUnsafe,ranged.ring,ranged.cone,ranged.snow=false,false,false,false,false
+    for k in pairs(ranged.seen) do ranged.seen[k]=nil end
+    ranged.x,ranged.y,ranged.map=position("player")
+    ranged.facing=GetPlayerFacing and GetPlayerFacing()
+    rangeUnit("target")
+    for i=1,5 do rangeUnit("boss"..i) end
+    for i=1,4 do rangeUnit("party"..i.."target") end
+    for u in pairs(apl.activePlates or {}) do rangeUnit(u) end
+    if ranged.n>=3 and not ranged.snowUnsafe then
+        if ranged.near>=3 then ranged.snow=true end
+        for i=1,ranged.located do
+            local center=ranged.points[i]
+            local count=0
+            for j=1,ranged.located do
+                local p=ranged.points[j]
+                if p.map==center.map and (p.x-center.x)^2+(p.y-center.y)^2<=64 then count=count+1 end
+                if count>=3 then ranged.snow=true;break end
+            end
+            if ranged.snow then break end
+        end
+    end
+    return ranged
+end
+
 local function encounter()
     local enc = LiuyueChrono.currentEncounterID or 0
     if enc >= 100000 then enc=enc-100000 end
@@ -197,12 +283,12 @@ end
 local shatter = { pads=0 }
 function FV:ShatterWindow(fingers, seconds, successes, reading, castLeft, recent, moving, ct, gcd, win)
     local guid = UnitGUID("target")
-    if fingers==0 or guid~=shatter.guid or not shatter.active
+    if fingers==0 or (fingers>=2 and shatter.one) or guid~=shatter.guid or not shatter.active
         or (successes and shatter.base and successes<shatter.base) then
         shatter.base,shatter.guid,shatter.pads=successes,guid,0
         shatter.sawTwo=false
     end
-    shatter.active = fingers>0
+    shatter.active,shatter.one = fingers>0,fingers==1
     if fingers>=2 then shatter.sawTwo=true end
     if fingers>0 and successes then
         shatter.base=shatter.base or successes
@@ -210,9 +296,10 @@ function FV:ShatterWindow(fingers, seconds, successes, reading, castLeft, recent
     end
     -- 不以其他技能或引导冒充正在读的寒冰箭。只见一层时，允许在真实寒冰箭末尾补接。
     -- 已见双层时，两箭之间的短暂空闲不能当成第二箭已结束。
+    -- 成功数只区分第几箭，不能代替当前读条或这发箭的短弹道。
     local last = fingers==1 and (
-        (reading and (shatter.pads>=1 or castLeft<=win))
-        or (castLeft<=0 and (shatter.pads>=2 or (recent and not shatter.sawTwo))))
+        (reading and castLeft<=win and (shatter.pads>=1 or not shatter.sawTwo))
+        or (castLeft<=0 and recent and (shatter.pads>=2 or not shatter.sawTwo)))
     -- 没有可靠的过期时间就不假定即将消失。读条与公共冷却并行，按较晚的一项计算。
     local expires = seconds and seconds>0 and seconds<=math.max(castLeft,gcd or 0)+ct+0.1
     local rescue = fingers>0 and (moving or expires)

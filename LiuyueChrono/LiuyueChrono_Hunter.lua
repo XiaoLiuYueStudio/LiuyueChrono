@@ -111,6 +111,9 @@ function H.CleaveSafe()
     local tx, ty, _, map
     if UnitPosition then tx, ty, _, map = UnitPosition("target") end
     local safe = true
+    for _,id in ipairs(LOCKDOWN_AURAS) do
+        if L.CombatState:GetDebuff("target",id,"HARMFUL")~=0 then return false end
+    end
     for unit in pairs(L.APL.activePlates or {}) do
         if H.Hostile(unit) and not UnitIsUnit(unit, "target") and H.InRange(MULTI_NAME, unit) == true
             and SamePack(unit, tx, ty, map) then
@@ -152,17 +155,19 @@ end
 
 -- 射击/生存：无效落点没有成功回执时，让出一轮给其它技能，再尝试。兽王有独立重试状态。
 local trapOffered, trapRetry, trapTarget = nil, 0, nil
-function H.OfferTrap(spec, gcd, window)
-    if L:GetSpecConfig("hunterGround")==3 and not H.SafeHover() then return false end
+function H.OfferTrap(spec, gcd, window, scene, pack)
+    local option=L:GetSpecConfig("hunterGround")
+    local ground=option==3 and "hover" or option==2 and "manual" or "cursor"
+    if not H.GroundOK(ground,scene,pack) then return false end
     local now, target = GetTime(), UnitGUID("target")
-    if now < trapRetry then return false end
+    if now < trapRetry then return false, "retry" end
     if not H.TrapReady(spec, gcd, window) then trapOffered = nil; return false end
     if target ~= trapTarget or not trapOffered or now - trapOffered > 2.5 then
         local casting = L.Util.CastingRemain and L.Util.CastingRemain() or 0
         trapTarget, trapOffered = target, now + math.max(gcd, casting)
     elseif now - trapOffered >= 1.15 then
         trapOffered, trapRetry = nil, now + 0.65
-        return false
+        return false, "retry"
     end
     return true
 end
@@ -194,6 +199,159 @@ function H.RangedCount(limit, pack)
     return count
 end
 
+-- 只统计实际交战的同群单位。默认三目标用多重，四目标起才考虑乱射。
+-- 部件战补计姓名板漏掉的首领部件。场景内的碎石、星体、地狱火等不抬高计数。
+local packNames = {
+    [649] = "莫加尔大王 盲眼先知 克洛什·火拳 召唤者沃尔姆 疯狂的基戈尔",
+    [650] = "屠龙者格鲁尔 格鲁尔",
+    [651] = "玛瑟里顿 地狱火导魔者 深渊燃魔",
+    [652] = "猎手阿图门 午夜",
+    [653] = "莫罗斯 吉拉·拜瑞巴克女伯爵 卡翠欧娜·沃宁迪女伯爵 克里斯宾·费伦斯伯爵 拉弗·德鲁格尔男爵 杜萝希·米尔斯迪普女伯爵 罗宾·达尼斯伯爵",
+    [654] = "贞节圣女",
+    [655] = "歌剧院 大灰狼 罗密欧 朱丽叶 多萝茜 铁皮人 稻草人 胆小的狮子 托托 巫婆",
+    [656] = "馆长 星界光芒",
+    [657] = "特雷斯坦·邪蹄 恶魔小鬼 基尔里克",
+    [658] = "埃兰之影 被召唤的元素 水元素",
+    [659] = "虚空幽龙",
+    [661] = "玛克扎尔王子",
+    [662] = "无法安息的骷髅",
+    [3762] = "特里斯·黯血王子",
+    [747] = "XT-002拆解者 XS-013废料机器人 生命火花",
+    [748] = "钢铁议会 断钢者 符文大师莫尔基姆 符文大师莫尔格姆 唤雷者布隆迪尔",
+    [750] = "欧尔莉亚 圣所警卫 群居护卫者",
+    [753] = "弗蕾亚 爆炸鞭笞者 迅疾鞭笞者 风暴鞭笞者 古代水之精魂",
+    [755] = "维扎克斯将军 萨隆邪铁畸体",
+    [757] = "观察者奥尔加隆",
+}
+local parts = {
+    [749] = {"科隆加恩", "左臂", "右臂"},
+    [754] = {"巨兽二型", "VX-001", "空中指挥单位"},
+}
+local sceneOf, sceneBoss = {["夜之魇"]=662, ["Prince Tenris Mirkblood"]=3762}, {[662]="夜之魇", [754]="米米尔隆"}
+for id, names in pairs(packNames) do
+    local group = {}
+    for name in names:gmatch("%S+") do
+        sceneBoss[id] = sceneBoss[id] or name
+        group[name] = true
+        -- 水元素等通用怪名只在已确认的遭遇中生效。
+        if name ~= "水元素" and name ~= "被召唤的元素" and name ~= "午夜" then sceneOf[name] = id end
+    end
+    packNames[id] = group
+end
+for id, names in pairs(parts) do
+    sceneBoss[id] = sceneBoss[id] or names[1]
+    for _, name in ipairs(names) do sceneOf[name] = id end
+end
+
+function H.Scene()
+    if not L:GetConfig("bossStratsEnabled") then return end
+    local id, name = L.currentEncounterID or 0, UnitName("target")
+    if id >= 100000 then id = id - 100000 end
+    if id == 0 then id = sceneOf[name] end
+    if not sceneBoss[id] then return end
+    local off = L:GetConfig("disabledBosses")
+    if off and (off[id] or off[id + 100000] or off[name] or off[sceneBoss[id]]) then return end
+    return id, packNames[id]
+end
+
+
+H.SceneBoss = sceneBoss
+local scan = {}
+function H.Count(scene, limit, pack)
+    local apl = L.APL
+    if parts[scene] and apl.CountNamedUnits then
+        local now = GetTime()
+        if scene ~= scan.partScene or not scan.nextPartScan or now >= scan.nextPartScan then
+            scan.partScene, scan.nextPartScan = scene, now + 0.15
+            scan.partCount = apl:CountNamedUnits(parts[scene]) or 0
+        end
+        local n = scan.partCount
+        if scene == 749 then return math.min(3, n) end
+        if n >= 2 then return math.min(3, n) end
+    end
+    return H.RangedCount(limit, pack)
+end
+
+-- 三系共享首领判定。保留本人控制及首领特殊施法，不从固定时间轴猜测。
+local casters = {"target","focus","boss1","boss2","boss3","boss4","boss5"}
+local protectedCasts = {
+    [650] = { [33525]=true, [33654]=true, ["大地冲击"]=true, ["碎裂"]=true, ["Ground Slam"]=true, ["Shatter"]=true },
+    [654] = { [29511]=true, ["忏悔"]=true, ["Repentance"]=true },
+    [658] = { [29973]=true, ["魔爆术"]=true, ["奥术爆炸"]=true, ["超强奥爆"]=true, ["超强奥术爆炸"]=true, ["Arcane Explosion"]=true },
+}
+local gruulDebuffs = {33525,39187,33572,33652}
+function H.ControlWindow(scene)
+    if not scene then return false end
+    local cs = L.CombatState
+    if scene == 653 then
+        return UnitName("target")=="莫罗斯" and cs:GetBuff("target",29448,"HELPFUL")~=0
+    end
+    local spells = protectedCasts[scene]
+    if not spells then return false end
+    if scene == 650 then
+        for _,id in ipairs(gruulDebuffs) do
+            if cs:GetDebuff("player",id,"HARMFUL")~=0 then return true end
+        end
+    elseif scene == 654 and cs:GetDebuff("player",29511,"HARMFUL")~=0 then
+        return true
+    end
+    for _,u in ipairs(casters) do
+        if H.Hostile(u) and (u=="target" or UnitName(u)==sceneBoss[scene] or sceneOf[UnitName(u)]==scene) then
+            local spell,_,_,_,_,_,_,_,id=UnitCastingInfo(u)
+            local known=L.BossStrats and L.BossStrats.DodgeBySpell
+            local rule=known and known[scene==658 and 29973 or scene==650 and 33654 or 0]
+            if spells[id] or spells[spell] or (rule and rule.names and rule.names[spell]) then return true end
+        end
+    end
+    return false
+end
+
+local dangerNames = { ["烈焰喷射"]=true, ["大地震颤"]=true, ["震耳咆哮"]=true, ["恐怖咆哮"]=true,
+    ["Ground Tremor"]=true, ["Flame Jets"]=true, ["Terrifying Roar"]=true, [63473]=true, [64189]=true }
+local dangerAt, dangerEnd, dangerGUID, dangerEncounter
+function H.Danger(now)
+    if not UnitCastingInfo or not L:GetConfig("bossStratsEnabled") then return 999 end
+    local id, guid = L.currentEncounterID or 0, UnitGUID("target")
+    if id >= 100000 then id = id - 100000 end
+    local off = L:GetConfig("disabledBosses")
+    if off and (off[id] or off[id+100000] or off[sceneBoss[id]] or off[UnitName("target")]) then return 999 end
+    if dangerAt and now>=dangerAt and now-dangerAt<0.1 and id==dangerEncounter and guid==dangerGUID then
+        return dangerEnd-now
+    end
+    local earliest=now+999
+    for _,u in ipairs(casters) do
+        if H.Hostile(u) and (u~="focus" or UnitAffectingCombat(u)) and not (off and off[UnitName(u)]) then
+            local spell,_,_,_,finish,_,_,_,sid=UnitCastingInfo(u)
+            if (dangerNames[spell] or dangerNames[sid]) and type(finish)=="number" and finish>now*1000 then
+                earliest=math.min(earliest,finish/1000)
+            end
+        end
+    end
+    dangerAt,dangerEnd,dangerGUID,dangerEncounter=now,earliest,guid,id
+    return earliest-now
+end
+
+function H.CanSteady(danger,gcd)
+    return danger > gcd + L.Util.CastTime(49052) + 0.4
+end
+
+-- 只有下一发确实能打出的技能才值得暂停稳固。保留真实 CD 供准备就绪判断。
+function H.WaitCD(spec,id,gcd,name)
+    if not L.RotationSkills.Allowed(spec,id) then return 999 end
+    name=name or L.Util.SpellName(id)
+    local rank=H.Learned(id,name)
+    if not rank or not H.Usable(rank,name,"target") then return 999 end
+    return L.Util.CD(rank,gcd)
+end
+
+local blockedCursor = {["科隆加恩"]=true, ["左臂"]=true, ["右臂"]=true}
+function H.GroundOK(mode,scene,pack)
+    if mode=="off" then return false end
+    if mode=="manual" then return true end
+    if scene==749 and blockedCursor[UnitName("mouseover")] then return false end
+    return mode~="hover" or H.SafeHover(pack)
+end
+
 -- 返回实际学会的等级作 CD/可用性探针。循环仍返回已注册的固定宏席位。
 function H.MultiRank(spec)
     if L:GetSpecConfig("autoMultiShot") == false or H.CleaveBlocked("target")
@@ -206,7 +364,7 @@ function H.MultiReady(rank, cd, window, moving)
 end
 
 function H.BurstAllowed(bossTarget, allowTrash, ttd, minimum)
-    if not bossTarget or not H.Worth(ttd, minimum) then return false end
+    if not bossTarget or not H.Worth(ttd, minimum) or H.ControlWindow(H.Scene()) then return false end
     local name = UnitName("target")
     local policy = L.TargetPolicy
     local hold = L.BossStrats and L.BossStrats.BurstHoldAddNames
@@ -234,25 +392,94 @@ function H.SafeHover(pack)
     return true
 end
 
-function H.CanVolley(gcd, window, moving, mode, count, pack, groundMode)
-    -- 兽王复用本轮的同群计数。首领名单只筛选有效目标，所有场景共用乱射下限。
-    local hover = not groundMode or groundMode == "hover"
-    return mode ~= "single" and not moving and L:GetSpecConfig("autoVolley") == true
-        and (not hover or H.SafeHover(pack))
-        and H.Ready(H.Volley, gcd, window, nil, VOLLEY_NAME)
-        and (count or H.RangedCount(H.VolleyMinTargets)) >= H.VolleyMinTargets and H.CleaveSafe()
+-- 一个落点菜单兼容老版开关。已关闭的角色不会因更新重新开启乱射。
+function H.VolleyLimit()
+    return math.max(3,math.min(7,math.floor(tonumber(L:GetSpecConfig("hunterVolleyCount")) or H.VolleyMinTargets)))
 end
 
-function H.VolleyOption(order, description)
+function H.VolleyMode()
+    if not L:GetSpecConfig("autoVolley") then return "off" end
+    local mode = L:GetSpecConfig("bmVolleyMode")
+    if mode=="off" or mode=="manual" or mode=="cursor" then return mode end
+    return "hover"
+end
+
+function H.CanVolley(gcd, window, moving, mode, count, pack, groundMode)
+    if mode=="single" or moving or groundMode=="off" or not L:GetSpecConfig("autoVolley") then return false end
+    local limit=H.VolleyLimit()
+    return ((groundMode or "hover")~="hover" or H.SafeHover(pack))
+        and H.Ready(H.Volley, gcd, window, nil, VOLLEY_NAME)
+        and (count or H.RangedCount(limit,pack)) >= limit and H.CleaveSafe()
+end
+
+function H.VolleyAction(gcd,win,moving,mode,scene,pack,control,danger)
+    if moving or mode=="single" or control or danger<=gcd+6.4 then return end
+    local ground=H.VolleyMode()
+    if not H.GroundOK(ground,scene,pack) then return end
+    local count=H.Count(scene,H.VolleyLimit(),pack)
+    if H.CanVolley(gcd,win,moving,mode,count,pack,ground) then
+        return ground=="manual" and -8916 or H.Volley
+    end
+end
+
+function H.VolleyOption(order,bm)
+    local values={off="关闭",hover="指向交战目标",cursor="鼠标位置",manual="手动选落点"}
     return {
-        type = "toggle", order = order, name = "密集群怪推荐乱射",
-        desc = description or "光标指向已交战的有效敌人、至少四个有效目标且站定时推荐；单体键禁用。",
-        get = function() return L:GetSpecConfig("autoVolley") == true end,
-        set = function(_, value) L:SetSpecConfig("autoVolley", value) end,
+        type="select",name="乱射落点",order=order,values=values,sorting={"off","hover","cursor","manual"},
+        desc="默认指向同群交战目标。鼠标位置直接落地，手动模式还需点击地面。强制单体或附近有控场时不推荐。",
+        get=function()
+            if L:GetSpecConfig("autoVolley")==nil then return bm and "hover" or "off" end
+            return H.VolleyMode()
+        end,
+        set=function(_,v)
+            if not values[v] then return end
+            L:SetSpecConfig("bmVolleyMode",v)
+            L:SetSpecConfig("autoVolley",v~="off")
+        end
     }
 end
 
--- 圣光之花 1.14：副目标走明确单位令牌，免切主目标的技能直接施放。
+-- 只有明确启用脱战回蓝时才切换，留出回差避免在同一蓝量来回切守护。
+function H.RestAspect(mana,viper,gcd,win)
+    local threshold=tonumber(L:GetSpecConfig("hunterOocMana")) or 0
+    if threshold<=0 or (L.Prepull and L.Prepull:Active()) then return end
+    if viper then
+        if mana>=math.min(100,threshold+10) and H.Ready(61847,gcd,win,nil,"龙鹰守护") then return true,61847 end
+        return true
+    end
+    if not viper and mana<=threshold and H.Ready(34074,gcd,win,nil,"蝰蛇守护") then return true,34074 end
+end
+
+function H.PullAspectTime()
+    return tonumber(L:GetSpecConfig("hunterAspectSeconds")) or (L:GetSpecConfig("hunterPullHawk")==false and 0 or 5)
+end
+
+function H.ManaLimits()
+    local low=math.min(40,math.max(5,tonumber(L:GetSpecConfig("hunterViperEnter")) or 22))
+    local high=math.min(100,math.max(low+5,tonumber(L:GetSpecConfig("hunterViperExit")) or 55))
+    return low,high
+end
+
+function H.Aspect(inCombat,gcd,win)
+    if not L:GetSpecConfig("enableAutoViper") then return end
+    local cs=L.CombatState
+    local viper=cs:GetBuff("player",34074,"HELPFUL")~=0
+    local mana=L.Util.ManaPercent()
+    local low,high=H.ManaLimits()
+    if not inCombat then
+        if L.Prepull and L.Prepull:Active() then
+            local seconds=H.PullAspectTime()
+            if seconds<=0 or not L.Prepull:Within(seconds) then return end
+        else
+            local hold,action=H.RestAspect(mana,viper,gcd,win)
+            if hold then return action end
+            return
+        end
+    elseif not viper and mana<=low and H.Ready(34074,gcd,win) then return 34074 end
+    if (not viper or mana>=high or (H.HawkDue and H.HawkDue(mana,inCombat)))
+        and cs:GetBuff("player",61847,"HELPFUL")==0 and H.Ready(61847,gcd,win) then return 61847 end
+end
+
 local secondaryUnits = {"focus", "mouseover", "boss1", "boss2", "boss3", "boss4", "boss5"}
 local killSeats, stingSeats, targetSeats = {}, {}, {}
 local lastSting = {}
@@ -390,7 +617,7 @@ watcher:SetScript("OnEvent", function(_, event, unit, castGUID, spell)
         return
     end
     if event == "PLAYER_REGEN_ENABLED" then
-        trapOffered, trapTarget = nil, nil
+        trapOffered, trapTarget, trapRetry = nil, nil, 0
         wipe(lifetime)
         wipe(lastSting)
         sawChainTarget = false
@@ -543,5 +770,22 @@ function H.AddOptions(options, aimedDefault)
         set=function(_, value) L:SetSpecConfig("hunterAimedMode", value) end,
     }
     toggle("hunterMongoose", "近身补猫鼬撕咬", "目标在近战且超出多重射击的近距离下限时才推荐。", 157)
+local bm=options.bmHeader~=nil
+    options.bmVolleyMode=H.VolleyOption(90,bm)
+    range("hunterVolleyCount","乱射最低目标数","按同群交战目标计数，默认 4。不会绕过控场保护。",90.1,4,7,1)
+    options.hunterVolleyCount.min=3
+    range("hunterOocMana","脱战蝰蛇蓝量 %","需要开启自动守护。0 关闭，开启后在阈值以上再回 10% 蓝切回龙鹰，倒数优先。",157.1,0,90,5)
+    if bm then
+        range("bmHawkLead","雄鹰最少提前秒数","0 使用动态计算。两只雄鹰均在场时，可为高延迟额外预留时间。仍保留强快照升级和豪猪续放优先级。",32.1,0,5,0.5)
+    else
+        range("hunterViperEnter","切蝰蛇蓝量 %","战斗中蓝量不高于此值时切蝰蛇。",2.1,22,40,1)
+        options.hunterViperEnter.min=5
+        range("hunterViperExit","回龙鹰蓝量 %","常规回蓝结束值。至少比切蝰蛇高 5 个百分点。多重蝰蛇舞仍可提前切回。",2.2,55,100,1)
+        options.hunterViperExit.min=10
+        options.hunterViperExit.get=function() return select(2,H.ManaLimits()) end
+        range("hunterAspectSeconds","倒数切回龙鹰","倒数剩余秒数，0 关闭。继承旧版倒数切回设置。",155.2,5,10,0.5)
+        options.hunterAspectSeconds.get=H.PullAspectTime
+    end
+
     return options
 end

@@ -952,6 +952,7 @@ LiuyueChrono:RegisterRotation("resto_druid", {
             end
             -- 不治疗名单/停疗光环过滤（返回子集，席位口径不变）
             unitList = HK.FilterUnits(unitList)
+            if mode=="raid" then unitList=HK.DistinctUnits(unitList) end
             lastSeatID, quickCheck, urgentTarget, swiftTouch = Decide(unitList)
             urgentHealth = urgentTarget and UnitHealth(urgentTarget)
             urgentIncoming = urgentTarget and UnitGetIncomingHeals and (UnitGetIncomingHeals(urgentTarget) or 0)

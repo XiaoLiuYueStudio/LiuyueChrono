@@ -122,7 +122,8 @@ local function inspect(unit)
     if not UnitExists(unit) then return end
     local guid=UnitGUID(unit)
     if not guid or near.seen[guid] or not UnitCanAttack("player",unit) or UnitIsDeadOrGhost(unit) then return end
-    if guid~=near.guid and not (CheckInteractDistance(unit,3) or IsSpellInRange(near.strike,unit)==1) then return end
+    if not (IsSpellInRange(near.strike,unit)==1 or (Util.WithinYardsStrict and Util.WithinYardsStrict(unit,8))
+        or (not Util.WithinYardsStrict and CheckInteractDistance(unit,3))) then return end
     near.seen[guid]=true
     if guid~=near.guid and not UnitAffectingCombat(unit) then near.unsafe=true;return end
     if UnitDebuff then
@@ -134,7 +135,7 @@ local function inspect(unit)
     end
     local name=UnitName(unit)
     local rules=LiuyueChrono.BossStrats
-    if byName[name]~=near.id and not (near.adds and near.adds[name])
+    if near.id and byName[name]~=near.id and not (near.adds and near.adds[name])
         and not (rules and rules.IsKarazhanAdd and rules:IsKarazhanAdd(near.id,name)) then return end
     local overrides=LiuyueChronoCommunityDB and LiuyueChronoCommunityDB.targetPolicy
     if APL:IsAOEIgnoredUnit(unit) or (overrides and overrides[name] and overrides[name].aoe==false)
@@ -142,7 +143,7 @@ local function inspect(unit)
     near.count=near.count+1
     if guid==near.guid then near.valid=true end
 end
-local function p7Count(now,id)
+local function nearbyCount(now,id)
     local guid=UnitGUID("target")
     if near.id~=id or near.guid~=guid or now-near.at>=.10 then
         near.at,near.id,near.guid=now,id,guid
@@ -186,6 +187,8 @@ end
 
 -- 玩家GUID登录内不变，缓存后CLEU直接比对，免每条日志重复调UnitGUID("player")
 local playerGUID
+-- 只有实际打出组合中的猛击才保留短暂的英勇预算，主手挥出立即清除。
+local slamOfferUntil,slamGuardUntil
 local Manager = CreateFrame("Frame")
 -- 平砍暂停计时：OnUpdate 仅在施法暂停期按需挂绑（见下方事件），空闲不常驻每帧
 local function swingPauseUpdate(_, elapsed)
@@ -208,9 +211,14 @@ Manager:SetScript("OnEvent", function(self, event, ...)
         end
         playerGUID = playerGUID or UnitGUID("player")
         if not playerGUID or guid ~= playerGUID then return end
-        if event=="SPELL_AURA_REMOVED" and spell==S.Bladestorm then
+        if event=="SPELL_CAST_SUCCESS" and spell==S.Slam then
+            local t=GetTime()
+            if slamOfferUntil and t<=slamOfferUntil then slamGuardUntil=t+2.2 end
+            slamOfferUntil=nil
+        elseif event=="SPELL_AURA_REMOVED" and spell==S.Bladestorm then
             BladestormActive=false
         elseif mainHand then
+            slamOfferUntil,slamGuardUntil=nil,nil
             SwingTimer.lastSwing = GetTime()
             SwingTimer.pauseTotal = 0
             SwingTimer.isPaused = false
@@ -239,6 +247,7 @@ Manager:SetScript("OnEvent", function(self, event, ...)
         SwingTimer.pauseTotal = 0
         SwingTimer.isPaused = false
         self:SetScript("OnUpdate", nil)
+        slamOfferUntil,slamGuardUntil=nil,nil
         BladestormActive,BladestormStart,bladePeriod=false,0,nil
         combatStartTime,bsHeldSince,wreathUntil,near.at=nil,nil,0,-1
     end
@@ -313,11 +322,6 @@ local function GetNextSpell()
             and APL:ShouldKick(casting, isBoss) then
             return S.PummelMacro
         end
-    end
-
-    -- 狂暴之怒（解恐惧）
-    if IsSpellKnown(S.BerserkerRage) and cd(S.BerserkerRage) <= win and LiuyueChrono:GetSpecConfig("raidFear")~=false and Util.HasFear() then
-        return S.BerserkerRage
     end
 
     local soloBurst=not APL:IsInGroup()
@@ -406,7 +410,7 @@ local function GetNextSpell()
     local aoMode=LiuyueChrono:GetAOEMode(forced)
     local count,unsafe,nearby
     if enc then
-        count,unsafe=p7Count(now,enc)
+        count,unsafe=nearbyCount(now,enc)
     else
         nearby=APL:GetEnemyCount(8)
         count=(APL.GetSceneEnemyCount and APL:GetSceneEnemyCount(10)) or nearby
@@ -419,10 +423,20 @@ local function GetNextSpell()
     local strikeCost=useCleave and 20 or 15
     local nearSwing=not SwingTimer.isPaused and swingRemain<=.4
     local reserveWindow=math.max(1.5,swingRemain-gcdRemain+win)
+    local rendSoon=targetDeadTime>6 and rawRend~=-1 and rawRend-gcdRemain<=reserveWindow
+        and allowed(S.Rend) and LiuyueChrono.RotationSkills.Learned("撕裂",S.Rend)
+    local earlyHS=not isOffhand and not useCleave
+    local gate=LiuyueChrono.StrikeFloor and LiuyueChrono:StrikeFloor(useCleave) or 0
+    if earlyHS and gate<=0 then
+        local lust=(CS:GetBuff("player",2825,"HELPFUL") or 0)~=0 or (CS:GetBuff("player",32182,"HELPFUL") or 0)~=0
+        local custom=tonumber(LiuyueChrono:GetSpecConfig(lust and "heroicLustFloor" or "heroicFloor")) or 0
+        gate=custom>0 and custom or (lust and 50 or 65)
+    end
+    if gate<=0 then gate=isOffhand and 40 or 65 end
     local function reserve(id)
         return math.max(id~=S.MortalStrike and msCD<=reserveWindow and 30 or 0,
             id~=S.Overpower and hasTfB and opCD<=reserveWindow and 5 or 0,
-            not hasRend and targetDeadTime>6 and 10 or 0)
+            id~=S.Rend and rendSoon and 10 or 0)
     end
     local hsQueued=IsCurrentSpell and IsCurrentSpell(47450)
     local clQueued=IsCurrentSpell and IsCurrentSpell(47520)
@@ -431,8 +445,7 @@ local function GetNextSpell()
         or (nearSwing and rage<(clQueued and 20 or 15)+math.max(15,reserve()))) then return -428 end
     local function canQueue(id,cost)
         if queued or SwingTimer.isPaused or not allowed(strikeSeat) then return false end
-        local gate=isOffhand and 40 or 65
-        return (nearSwing or (enc and rage>=85)) and rage>=math.max(gate,cost+strikeCost+reserve(id))
+        return (earlyHS or nearSwing or (enc and rage>=85)) and rage>=math.max(gate,cost+strikeCost+reserve(id))
     end
     local function autoSelectSpell(id,hsId,clId,cost)
         if canQueue(id,cost or 0) then return useCleave and clId or hsId end
@@ -537,13 +550,30 @@ local function GetNextSpell()
     if bladeFits and (not active or msCD>1.5 or rage<30 or closeFight) then return storm() end
     if canExecute and msCD>msWindow and ((isOffhand and hasSD and rage>=35)
         or (executeStandard and (hasSD or rage>=30)) or (hasSD and rage>65)) then return S.Execute end
-    if intoCleaveMode and rage>=55 and count>5 and tcCD<=win and bsCD>3 then return S.ThunderClap end
-    -- 双手猛击填空；下一次致死快好时不抢怒，不覆盖快到期的血之气息。
+    -- 雷霆独立于顺劈阈值。只数近身、未受控的有效敌人，绝不按场景虚拟数量起手。
+    if not unsafe and (aoMode=="aoe" or (aoMode=="smart" and LiuyueChrono:GetSpecConfig("smartAOE")))
+        and LiuyueChrono:GetSpecConfig("armsThunder")~=false and rage>=55 and tcCD<=win and bsCD>3
+        and IsSpellKnown(S.ThunderClap) and allowed(S.ThunderClap) then
+        local n,danger=nearbyCount(now,enc)
+        if not danger and n>=(tonumber(LiuyueChrono:GetSpecConfig("armsThunderCount")) or 4) then return S.ThunderClap end
+    end
+    -- 每次猛击都重新检查主手队列和接下来的主技能，不假定下一刀一定回怒。
+    local cap=tonumber(LiuyueChrono:GetSpecConfig("armsSlamCap")) or 0
+    local nextStrike=queued and (clQueued and 20 or 15) or (canQueue(S.StartAttack,0) and strikeCost or 0)
+    if nextStrike==0 and earlyHS and slamGuardUntil and now<=slamGuardUntil and allowed(M_HS.Attack) then
+        nextStrike=15
+    end
+    local keepMS=msCD<=math.max(reserveWindow,2.5) and 30 or 0
+    local safeSlam=not (queued and LiuyueChrono:GetSpecConfig("armsPauseQueued"))
+        and (cap<=0 or rage<cap) and not (rendSoon and rawRend-gcdRemain<=.5)
+        and rage>=15+nextStrike+keepMS+(rendSoon and 10 or 0)
     local slamFits=enc and msCD>1.5 and rage>=(msCD<2.5 and 45 or 15)
-    if not isOffhand and (slamFits or (not enc and msCD>msWindow and rage>=25))
+    if not isOffhand and safeSlam and (slamFits or (not enc and msCD>msWindow and rage>=25))
         and slamCD<=win and allowed(S.Slam) and destroyerStacks<3 and (not hasTfB or TfBDUr>2)
         and not SwingTimer.isPaused and (not GetUnitSpeed or GetUnitSpeed("player")==0) then
-        return autoSelectSpell(S.Slam,M_HS.Slam,M_CL.Slam,15)
+        local selected=autoSelectSpell(S.Slam,M_HS.Slam,M_CL.Slam,15)
+        if selected==M_HS.Slam then slamOfferUntil=now+1.2 end
+        return selected
     end
     if useCleave and count>=2 and canQueue(S.StartAttack,0) then return S.CleaveQueue end
     return autoSelectSpell(S.StartAttack,M_HS.Attack,M_CL.Attack)
@@ -617,6 +647,7 @@ LiuyueChrono:RegisterRotation("arms_warrior", {
         return {
             smartAOE = true,
             aoeThreshold = 2,
+            armsThunder=true, armsThunderCount=4, armsSlamCap=0, armsPauseQueued=false,
             autoBladestorm = true,
             autoCharge = true,         -- 冲锋/拦截接近总开关，默认开；关闭后不自动推荐冲锋/拦截（不影响英勇投掷）
             autoHeroicThrow = true,    -- 英勇投掷远程起手开关，默认开；关闭后 Boss 战够不着目标也不推荐英勇投掷
@@ -630,6 +661,42 @@ LiuyueChrono:RegisterRotation("arms_warrior", {
 
     GetOptions = function()
         return {
+            armsThunder = {
+                type="toggle", name="使用雷霆一击", order=1.1,
+                desc="群攻时作为填充，至少 55 怒，风车冷却超过 3 秒才考虑。",
+                get=function() return LiuyueChrono:GetSpecConfig("armsThunder") ~= false end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("armsThunder",v) end,
+            },
+            armsThunderCount = {
+                type="range", min=3, max=7, step=1, name="雷霆一击目标数", order=1.2,
+                desc="按近身有效目标计数，与顺劈斩阈值独立。",
+                get=function() return tonumber(LiuyueChrono:GetSpecConfig("armsThunderCount")) or 4 end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("armsThunderCount",v) end,
+            },
+            armsSlamCap = {
+                type="range", min=0, max=100, step=5, name="猛击停用怒气", order=1.3,
+                desc="0 为智能留怒。设置后达到该怒气就停止猛击。双手英勇默认 65 怒，嗜血或英勇期间 50 怒。",
+                get=function() return tonumber(LiuyueChrono:GetSpecConfig("armsSlamCap")) or 0 end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("armsSlamCap",v) end,
+            },
+            heroicFloor = {
+                type="range", min=0, max=100, step=5, name="英勇打击最低怒气", order=1.35,
+                desc="双手默认 65 怒。",
+                get=function() return tonumber(LiuyueChrono:GetSpecConfig("heroicFloor")) or 65 end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("heroicFloor",v) end,
+            },
+            heroicLustFloor = {
+                type="range", min=0, max=100, step=5, name="嗜血期英勇最低怒气", order=1.4,
+                desc="双手默认 50 怒。",
+                get=function() return tonumber(LiuyueChrono:GetSpecConfig("heroicLustFloor")) or 50 end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("heroicLustFloor",v) end,
+            },
+            armsPauseQueued = {
+                type="toggle", name="排队后暂停猛击", order=1.31,
+                desc="英勇打击或顺劈斩已排队时暂停猛击，直至主手挥出。关闭时按剩余怒气智能判断。",
+                get=function() return LiuyueChrono:GetSpecConfig("armsPauseQueued") == true end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("armsPauseQueued",v) end,
+            },
             armsHeader = {
                 type = "header",
                 name = "【武器战专精设置】",

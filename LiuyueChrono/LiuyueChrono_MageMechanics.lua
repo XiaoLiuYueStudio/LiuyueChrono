@@ -13,12 +13,14 @@ local options = {
     {"mageWaitVoid", "偷到虚空之能再爆发", true, "加拉克苏斯起手最多等 3 秒。增益被驱散、技能不可用或进入收尾就放行。"},
     {"mageFearRace", "种族解恐惧", true, "人类生存意志或亡灵被遗忘者的意志。只在本人受到恐惧控制时使用。"},
     {"autoIceBlock", "寒冰屏障", true, "首领机制冰箱总开关。机制冰箱不提前取消。"},
+    {"mageIceParty", "五人本解控冰箱", false, "把已启用的恐惧、致盲和瘫痪规则扩展到五人副本。"},
+    {"mageIceStun", "昏迷时冰箱兜底", false, "仅在客户端确认本人昏迷时尝试，五人本需同时启用五人本解控冰箱。"},
     {"mageIceCrash", "冰吼 · 重型撞击", true, "读条剩余不足 3 秒时使用。"},
     {"mageIceFlesh", "大王 · 血肉成灰", true},
     {"mageIceFlame", "大王 · 军团烈焰", true, "注意避开地面残留火焰。"},
     {"mageIceCold", "小强 · 刺骨之寒", true, "同时有吸血虫群和刺骨之寒才用。"},
     {"mageIceMaiden", "圣女 · 忏悔", true},
-    {"mageIceFear", "恐惧时冰箱兜底", true, "仅在团本机制中使用，种族解控优先。"},
+    {"mageIceFear", "恐惧时冰箱兜底", true, "默认限团本，可扩展到五人本。优先使用种族解控。"},
     {"mageIceGas", "烂肠 · 刺鼻毒气", true, "读条剩余不足 2 秒时使用。"},
     {"mageIceWater", "水之墓穴 / 水之墓", true},
     {"mageIceShadow", "灵魂倒映 / 蜂拥之影", true},
@@ -113,7 +115,9 @@ end
 local function hostile(u)
     return UnitExists(u) and not UnitIsDeadOrGhost(u) and UnitCanAttack("player",u)
 end
+local failedUntil={}
 local function ready(id,unit)
+    if (failedUntil[id] or 0)>GetTime() then return false end
     local name=GetSpellInfo(id)
     local known=name and L.RotationSkills.Learned(name,id)
     if not known or Util.CD(known,CS:GetSpellCD(61304))>0.05 then return false end
@@ -136,8 +140,6 @@ local flags={
     [66013]="cold",["刺骨之寒"]="cold",[66118]="swarm",["吸血虫群"]="swarm",
     [41425]="hypothermia",["低温"]="hypothermia",
 }
-local fear={ [64386]=true,[36922]=true,["恐惧"]=true,["惊骇尖啸"]=true,["恐惧尖啸"]=true,
-    ["心灵尖啸"]=true,["恐惧嚎叫"]=true,["低沉咆哮"]=true,["破胆咆哮"]=true }
 local watch={"target","focus","boss1","boss2","boss3","boss4","boss5"}
 local blinkNPC={ [15956]=true,[11502]=true,[32857]=true,[12056]=true,[15114]=true }
 local state,scanAt={},-1
@@ -152,10 +154,13 @@ local function scan(now)
         if type(expires)~="number" or expires==0 or expires>now then
             local key=flags[id] or flags[alt] or flags[name]
             if key then state[key]=true end
-            if fear[id] or fear[alt] or fear[name] then state.fear=true end
+            if Util.FearAura and Util.FearAura(name,id,alt) and
+                (type(expires)~="number" or expires==0 or expires-now>0.25) then state.fear=true end
         end
     end
-    if not state.fear and Util.HasFear then state.fear=Util.HasFear() end
+    local loc=Util.ControlKind and Util.ControlKind()
+    if loc=="fear" or (not Util.ControlKind and Util.HasFear and Util.HasFear()) then state.fear=true end
+    if loc=="stun" and not state.mageIceMaiden then state.mageIceStun=true end
     for _,u in ipairs(watch) do
         if hostile(u) then
             local name,_,_,_,finish,_,_,_,id=UnitCastingInfo(u)
@@ -196,6 +201,10 @@ if isMage then
     L:RegisterEvent("PLAYER_REGEN_ENABLED",reset)
     L:RegisterEvent("ENCOUNTER_END",reset)
     L:RegisterEvent("PLAYER_ENTERING_WORLD",reset)
+    L:RegisterEvent("UNIT_SPELLCAST_FAILED",function(u,_,id)
+        if u=="player" and (id==59752 or id==7744 or id==45438) then failedUntil[id]=GetTime()+1.5 end
+    end)
+    L:RegisterEvent("PLAYER_REGEN_ENABLED",function() wipe(failedUntil) end)
     L:RegisterEvent("UNIT_AURA",function(u) if u=="player" then scanAt=-1 end end)
     L:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED",function(u,_,id)
         if u~="player" then return end
@@ -314,12 +323,13 @@ function M.Evaluate()
     local enc=L.currentEncounterID
     local rules=enabled(enc,UnitName("boss1") or UnitName("target"))
     local raid=rules and (enc and enc>0 or (IsInInstance and select(2,IsInInstance())=="raid") or L.APL:IsBossFight())
+    local party=rules and flag("mageIceParty") and IsInInstance and select(2,IsInInstance())=="party"
     local stop=rules and (s.gaze or (plan=="fire_mage" and hostile("target") and buff("target",20619)))
         and flag("mageStop")
     local danger=false
     for key in pairs(s) do
         if rules and key:match("^mageIce") and (key~="mageIceWhirl" or plan~="frost_mage")
-            and (raid or key=="mageIceLegacy" or key=="mageIceCrash" or key=="mageIceGas")
+            and (raid or (party and (key=="mageIceCC" or key=="mageIceStun")) or key=="mageIceLegacy" or key=="mageIceCrash" or key=="mageIceGas")
             and flag(key) then danger=true;break end
     end
     local ot=isOT(now)
@@ -335,11 +345,11 @@ function M.Evaluate()
     otClear=nil
     if buff("player",66) or buff("player",32612) then return WAIT end
     if stop then otOffered=nil;return STOP end
-    if s.fear then
+    if s.fear or ((raid or party) and s.mageIceStun and flag("mageIceStun")) then
         if lastFear and now-lastFear<0.9 then return WAIT end
-        local race=flag("mageFearRace") and fearRacial()
+        local race=flag("mageFearRace") and (s.fear or select(2,UnitRace("player"))=="Human") and fearRacial()
         if race then return offer(race,now) or WAIT end
-        if raid and flag("mageIceFear") then danger=true end
+        if (raid or party) and flag("mageIceFear") then danger=true end
     end
     local canBlock=(danger or ot) and not s.hypothermia and flag("autoIceBlock") and ready(45438)
     if danger and canBlock then otOffered=nil;return offer(BLOCK,now) end

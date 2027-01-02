@@ -229,6 +229,18 @@ function CS:GetBuff(unit, spellID, filter)
     return dur or 0, cnt or 0
 end
 
+-- 同时检查一组控场效果时只取一次单位快照，避免每个姓名板反复查询同一帧。
+function CS:HasAnyDebuff(unit, ids)
+    InvalidateCacheIfNeeded()
+    local scan=GetAuraScan(unit,"HARMFUL",true,debuffScan)
+    if not next(scan.names) then return false end
+    for i=1,#ids do
+        local id=ids[i]
+        if scan.byIDDur[id] or scan.names[GetSpellNameCached(id)] then return true end
+    end
+    return false
+end
+
 function CS:GetDebuff(unit, spellID, filter)
     InvalidateCacheIfNeeded()
     local scan = GetAuraScan(unit, filter, true, debuffScan)

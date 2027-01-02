@@ -71,7 +71,7 @@ listener:SetScript("OnEvent", function(_, event)
 end)
 
 local function GetNextSpell()
-    if Hunter.VolleyChannel() or (LiuyueChrono:GetSpecConfig("hunterGround")==2 and SpellIsTargeting and SpellIsTargeting()) then return Hunter.Wait end
+    if Hunter.VolleyChannel() or (SpellIsTargeting and SpellIsTargeting()) then return Hunter.Wait end
     local switch = Hunter.TargetAction()
     if switch then return switch end
     local inCombat = Util.InCombat()
@@ -83,15 +83,10 @@ local function GetNextSpell()
             and Hunter.Ready(id, gcd, win, "target", name)
     end
 
-    if cfg("enableAutoViper") then
-        local viper = CS:GetBuff("player", S.Viper, "HELPFUL") ~= 0
-        local mana = Util.ManaPercent()
-        if not viper and mana <= 22 and inCombat and Hunter.Ready(S.Viper, gcd, win) then return S.Viper end
-        if (not viper or mana >= 55 or (Hunter.HawkDue and Hunter.HawkDue(mana,inCombat))) and CS:GetBuff("player", S.DragonHawk, "HELPFUL") == 0
-            and Hunter.Ready(S.DragonHawk, gcd, win) then return S.DragonHawk end
-    end
+    local aspect=Hunter.Aspect(inCombat,gcd,win)
+    if aspect then return aspect end
     if Hunter.PetCare then
-        local pet=Hunter.PetCare(inCombat,moving)
+        local pet=Hunter.PetCare(inCombat,moving,"survival")
         if pet then return pet end
     elseif not inCombat and not UnitExists("pet") and Hunter.Ready(S.PetMacro,gcd,win) then return S.PetMacro end
     if not Hunter.Hostile("target") then return Hunter.Wait end
@@ -104,8 +99,12 @@ local function GetNextSpell()
     local mode = LiuyueChrono:GetAOEMode()
     local prepull = LiuyueChrono.Prepull
 
+    local scene, pack = Hunter.Scene()
+    local control = Hunter.ControlWindow(scene)
+    local danger = Hunter.Danger(GetTime())
+    local markMode = cfg("hunterMarkMode") or 1
     if not inCombat then
-        if mark == 0 and shot(S.HuntersMark)
+        if markMode ~= 3 and (markMode ~= 2 or (prepull and prepull:Active())) and mark == 0 and shot(S.HuntersMark)
             and (not prepull or not prepull:Active() or Hunter.PullWithin(prepull, "hunterPullMark", 6.5)) then
             return S.HuntersMark
         end
@@ -114,11 +113,12 @@ local function GetNextSpell()
                 and Hunter.MisdirectionAction(gcd, win)
             if md then return md end
             local castWindow = Hunter.PullWithin(prepull, "hunterPullSteady", 2)
-            if Hunter.PullWithin(prepull, "hunterPullTrap", 4) and not castWindow and cfg("enablePreTrap")
-                and Hunter.OfferTrap("survival", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
-            if castWindow and not moving and not UnitCastingInfo("player") and shot(S.SteadyShot) then
+            if not control and mode ~= "single" and Hunter.PullWithin(prepull, "hunterPullTrap", 4) and not castWindow and cfg("enablePreTrap")
+                and Hunter.OfferTrap("survival", gcd, win, scene, pack) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
+            if castWindow and Hunter.CanSteady(danger, gcd) and not moving and not UnitCastingInfo("player") and shot(S.SteadyShot) then
                 return S.SteadyShot
             end
+            return Hunter.Wait
         end
         if not moving and shot(S.SteadyShot) then return S.SteadyShot end
         return Hunter.Wait
@@ -152,7 +152,7 @@ local function GetNextSpell()
         return S.RapidFire
     end
     if burst and LiuyueChrono.AuxManager and LiuyueChrono.AuxManager:GlovesOK(win) then return -112 end
-    if isBoss and mark == 0 and Hunter.Worth(ttd, 20) and shot(S.HuntersMark) then return S.HuntersMark end
+    if markMode == 1 and isBoss and mark == 0 and Hunter.Worth(ttd, 20) and shot(S.HuntersMark) then return S.HuntersMark end
     if burst and UnitExists("pet") and not UnitIsDead("pet") and LiuyueChrono.RotationSkills.Allowed("survival", S.KillCommand)
         and CS:GetBuff("pet", 34027, "HELPFUL") == 0
         and CS:GetBuff("player", 34027, "HELPFUL") == 0 and Hunter.Ready(S.KillCommand, gcd, win) then
@@ -162,47 +162,57 @@ local function GetNextSpell()
     local rank = Hunter.MultiRank("survival")
     local multiCD = rank and Util.CD(rank, gcd) or 999
     local cleave = mode ~= "single" and not Hunter.CleaveBlocked("target")
-        and (mode == "aoe" or Hunter.RangedCount(cfg("aoeThreshold") or 2) >= (cfg("aoeThreshold") or 2))
+        and (mode == "aoe" or Hunter.Count(scene, cfg("aoeThreshold") or 2, pack) >= (cfg("aoeThreshold") or 2))
     local aim=cfg("hunterAimedMode")
     local preferAim=aim=="prefer" and shot(S.AimedShot)
-    local multiAllowed = not preferAim and rank and not moving and mode ~= "single" and Hunter.CleaveSafe()
+    local multiAllowed = not preferAim and rank and not moving and mode ~= "single" and Hunter.CleaveSafe() and Hunter.Usable(rank, "多重射击", "target")
         and (cleave or not Hunter.HasLegendaryBow())
     if multiAllowed and cleave and Hunter.MultiReady(rank, multiCD, win, moving) then return S.MultiShot end
 
     local dotAllowed = Hunter.DotAllowed("target")
-    local canTrap = cfg("enableAutoTrap") and mode ~= "single" and (isBoss or cleave)
-        and not Hunter.CleaveBlocked("target") and Hunter.Worth(ttd, 7)
-    local wantTrap = canTrap and GetUnitSpeed("target") == 0
-    if wantTrap and trap <= gcd and Hunter.OfferTrap("survival", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
-    -- 短暂挪位时先用其它射击，避免黑箭吃掉刚转好的陷阱共冷却。持续移动仍允许黑箭。
+    -- 陷阱与黑箭共享冷却。只为能放的陷阱等落点，不为未学、受控或不可用的陷阱空等。
+    local canTrap = not control and cfg("enableAutoTrap") and mode ~= "single" and (isBoss or cleave)
+        and not Hunter.CleaveBlocked("target") and Hunter.Worth(ttd, 7) and trap <= gcd
+        and Hunter.TrapReady("survival", gcd, win)
     local reserveTrap = false
-    if canTrap and not wantTrap and trap <= gcd and Hunter.TrapReady("survival", gcd, win) then
+    if canTrap then
+        local offered, reason
+        if GetUnitSpeed("target") == 0 then
+            offered, reason = Hunter.OfferTrap("survival", gcd, win, scene, pack)
+        end
+        if offered then
+            movingTrapTarget, movingTrapSince = nil, nil
+            return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher
+        end
         local target = UnitGUID("target")
         if movingTrapTarget ~= target or not movingTrapSince then movingTrapTarget, movingTrapSince = target, now end
-        reserveTrap = now - movingTrapSince < 1.25
+        reserveTrap = reason ~= "retry" and now - movingTrapSince < 1.25
     else
         movingTrapTarget, movingTrapSince = nil, nil
     end
-    if dotAllowed and Hunter.Worth(ttd, 8) and not reserveTrap and (trap > 15 or not wantTrap) and shot(S.BlackArrow) then
+    if not reserveTrap and not (control and cfg("enableAutoTrap") and mode~="single")
+        and (trap <= gcd or trap > 15) and dotAllowed and Hunter.Worth(ttd, 8) and shot(S.BlackArrow) then
         return S.BlackArrow
     end
+
     if dotAllowed and sting == 0 and Hunter.Worth(ttd, Hunter.StingTime and Hunter.StingTime(8) or 8) and shot(S.SerpentSting) then return S.SerpentSting end
     if multiAllowed and Hunter.MultiReady(rank, multiCD, win, moving) then return S.MultiShot end
-    if Hunter.CanVolley(gcd, win, moving, mode) then return Hunter.Volley end
+    local volley = Hunter.VolleyAction(gcd, win, moving, mode, scene, pack, control, danger)
+    if volley then return volley end
     if Hunter.Worth(ttd, 7) then
         local secondary = Hunter.SecondarySting(gcd, win)
         if secondary then return secondary end
     end
     if (preferAim or Hunter.AimedMode(moving, "always")) and shot(S.AimedShot) then return S.AimedShot end
 
-    local explosiveCD = LiuyueChrono.RotationSkills.Allowed("survival", S.Explosive4)
-        and Hunter.Cooldown(S.Explosive4, gcd, "爆炸射击") or 999
+    local explosiveCD = Hunter.WaitCD("survival", S.Explosive4, gcd, "爆炸射击")
     if explosiveCD == 0 and expRecent then explosiveCD = math.max(0, 2.05 - (now - shots[60053]) - gcd) end
     local nextCD = math.min(explosiveCD, multiAllowed and multiCD or 999,
-        hp <= 20 and Hunter.Cooldown(S.KillShot, gcd) or 999)
+        hp <= 20 and Hunter.WaitCD("survival", S.KillShot, gcd) or 999)
     -- 奥术与爆炸可能共冷却，已学爆炸时不主动抢这组冷却。
     if not Hunter.Learned(S.Explosive4, "爆炸射击") and shot(S.ArcaneShot) then return S.ArcaneShot end
     if not moving and shot(S.SteadyShot) and nextCD > math.max(win, Util.CastTime(S.SteadyShot) - 0.25) then
+        if not Hunter.CanSteady(danger, gcd) then return Hunter.Wait end
         return S.SteadyShot
     end
     return Hunter.MeleeFallback(gcd, win) or S.AutoShot
@@ -216,13 +226,14 @@ local SURVIVAL_ACTIONS = {
     {49050, "macro", "/startattack\n/cast 瞄准射击"},
     {S.FocusKill, "macro", "/cast [@focus,harm,nodead] 杀戮射击"},
     {Hunter.Volley, "macro", "/cast [@cursor] 乱射"},
-    {61847, "macro", "/startattack\n/cast 龙鹰守护"},
-    {34074, "macro", "/startattack\n/cast 蝰蛇守护"},
+    {-8916, "macro", "/cast 乱射"},
+    {61847, "macro", "/startattack [combat]\n/cast 龙鹰守护"},
+    {34074, "macro", "/startattack [combat]\n/cast 蝰蛇守护"},
     {49048, "macro", "/startattack\n/cast 多重射击"},
     {49001, "macro", "/startattack\n/cast 毒蛇钉刺"},
     {34026, "macro", "/startattack\n/cast 杀戮命令"},
     {63672, "macro", "/startattack\n/cast 黑箭"},
-    {53338, "macro", "/startattack\n/cast 猎人印记"},
+    {53338, "macro", "/startattack [combat]\n/cast 猎人印记"},
     {49052, "macro", "/startattack\n/cast 稳固射击"},
     {61006, "macro", "/startattack\n/cast 杀戮射击"},
     {75, "macro", "/startattack\n/cast !自动射击"},
@@ -283,7 +294,6 @@ LiuyueChrono:RegisterRotation("survival", {
 
     GetOptions = function()
         return Hunter.AddOptions({
-            autoVolley = Hunter.VolleyOption(90),
             autoFocusKillShot = {
                 type = "toggle", name = "焦点杀戮射击", order = 89,
                 get = function() return LiuyueChrono:GetSpecConfig("autoFocusKillShot") == true end,
@@ -297,7 +307,7 @@ LiuyueChrono:RegisterRotation("survival", {
             enableAutoViper = {
                 type = "toggle",
                 name = "自动回蓝守护",
-                desc = "战斗中蓝量不高于 22% 时切蝰蛇，恢复到 55% 后切回龙鹰。",
+                desc = "按蓝量阈值切换守护，支持脱战回蓝和倒数恢复龙鹰。",
                 order = 2,
                 get = function() return LiuyueChrono:GetSpecConfig("enableAutoViper") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("enableAutoViper", v) end,

@@ -320,22 +320,37 @@ function Util.TargetIsCasting()
 end
 
 -- ============================================================
--- 恐惧状态检测（C_LossOfControl 本客户端版本不存在，缺失时返回 false）
+-- 本人失控状态检测
 -- ============================================================
-function Util.HasFear()
-    if not (C_LossOfControl and C_LossOfControl.GetActiveLossOfControlDataCountByUnit) then
-        return false
-    end
-    local ok, count = pcall(C_LossOfControl.GetActiveLossOfControlDataCountByUnit, "player")
-    if not ok or not count then return false end
-    for i = 1, count do
-        local data = C_LossOfControl.GetActiveLossOfControlDataByUnit("player", i)
-        if data and data.locType == "FEAR" then
-            return true
+-- 失控接口因客户端版本而异；没有接口时继续按本人减益确认。
+local fearAura={[36922]=true,[64386]=true,[5246]=true,[8122]=true,[8124]=true,[10888]=true,[10890]=true,
+    ["恐惧"]=true,["惊骇尖啸"]=true,["恐惧尖啸"]=true,["心灵尖啸"]=true,["恐惧嚎叫"]=true,
+    ["低沉咆哮"]=true,["破胆咆哮"]=true,["破胆怒吼"]=true,["煽动惊恐"]=true,["恐吓"]=true,["恐慌"]=true}
+function Util.FearAura(name,id,alt) return fearAura[id] or fearAura[alt] or fearAura[name] end
+local function lossType(count,info,byUnit)
+    if not count or not info then return end
+    local ok,n
+    if byUnit then ok,n=pcall(count,"player") else ok,n=pcall(count) end
+    if not ok or type(n)~="number" then return end
+    local other
+    for i=1,math.min(40,n) do
+        local success,data
+        if byUnit then success,data=pcall(info,"player",i) else success,data=pcall(info,i) end
+        if success and type(data)=="table" and (type(data.timeRemaining)~="number" or data.timeRemaining>0.25) then
+            if data.locType=="FEAR" then return "fear" end
+            if data.locType=="STUN" then other="stun" end
         end
     end
-    return false
+    return other
 end
+function Util.ControlKind()
+    local api=C_LossOfControl
+    if api then
+        return lossType(api.GetActiveLossOfControlDataCountByUnit,api.GetActiveLossOfControlDataByUnit,true)
+            or lossType(api.GetActiveLossOfControlDataCount,api.GetActiveLossOfControlData,false)
+    end
+end
+function Util.HasFear() return Util.ControlKind()=="fear" end
 
 -- ============================================================
 -- 目标预估存活时间（秒）：与敏锐贼同款的战斗中死亡预估（最简单版）

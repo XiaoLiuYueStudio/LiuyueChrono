@@ -1196,19 +1196,19 @@ local function DecidePriority(p7Rule, p7HoldAbyss)
         return S.Shadowform
     end
 
-    -- 补buff（战斗外，缺了或剩余<10分钟时补，不需要目标）
+    -- 补buff（战斗外，缺了或剩余<5分钟时补，不需要目标）
     if not isCombat then
         local ifDur = Util.Remain(CS:GetBuff("player", S.InnerFire, "HELPFUL|PLAYER"), 999)
-        if ifDur < 600 and Learned(S.InnerFire) then
+        if ifDur < 300 and Learned(S.InnerFire) then
             return S.InnerFire
         end
         local veDur = Util.Remain(CS:GetBuff("player", S.VampiricEmbrace, "HELPFUL|PLAYER"), 999)
-        if veDur < 600 and Learned(S.VampiricEmbrace) then
+        if veDur < 300 and Learned(S.VampiricEmbrace) then
             return S.VampiricEmbrace
         end
         local spDur = math.max(Util.Remain(CS:GetBuff("player", S.Spirit, "HELPFUL"), 999),
             Util.Remain(CS:GetBuff("player", S.SpiritAlt, "HELPFUL"), 999))
-        if spDur < 600 and Learned(S.Spirit) then
+        if spDur < 300 and Learned(S.Spirit) then
             return S.Spirit
         end
         if UnitExists("target") and UnitCanAttack("player", "target") and not Moving() and SkillOn(S.MindBlast) and not Flow.HasteOverlap() then

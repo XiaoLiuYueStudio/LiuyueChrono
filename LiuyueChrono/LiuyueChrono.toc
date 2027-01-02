@@ -2,7 +2,7 @@
 ## Title: 小六月·时光
 ## Notes: 全职业手法提示、首领机制与社区扩展
 ## Author: 六月耶与社区贡献者
-## Version: 1.2.4
+## Version: 1.2.5
 ## Dependencies: AzeUI
 ## SavedVariables: LiuyueChronoCommunityDB
 ## SavedVariablesPerCharacter: LiuyueChronoCommunityCharDB
@@ -10,6 +10,7 @@ LiuyueChrono_Events.lua
 LiuyueChrono_Config.lua
 LiuyueChrono.lua
 LiuyueChrono_CombatState.lua
+LiuyueChrono_Prepull.lua
 LiuyueChrono_Util.lua
 LiuyueChrono_V2.lua
 LiuyueChrono_BurstGate.lua
@@ -88,4 +89,5 @@ LiuyueChrono_RotationSkills.lua
 LiuyueChrono_RotationRules.lua
 LiuyueChrono_TalentCheck.lua
 LiuyueChrono_BombCombo.lua
+LiuyueChrono_Preparation.lua
 Community.lua

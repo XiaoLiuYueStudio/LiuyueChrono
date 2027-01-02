@@ -248,6 +248,9 @@ function R:ShouldFire(normalSpell)
     if burst and not burst:AllowedOnTarget() then return false, "当前目标禁止爆发" end
     local isDps, key = self:IsDPS()
     if not isDps then return false, "非DPS(" .. tostring(key) .. ")" end
+    if key=="elemental" and (LiuyueChrono:GetSpecConfig("autoBurst")==false or normalSpell==49233
+        or normalSpell==60043 or normalSpell==2894 or normalSpell==1320276 or normalSpell==57994
+        or normalSpell==13 or normalSpell==14) then return false,"保留元素萨施法窗口" end
     if key=="shadow" and LiuyueChrono:GetSpecConfig("autoBurst")==false then return false,"专精关闭种族爆发" end
     -- 冰法自行处理首轮、后续、卡 CD 和收尾，不能让外层推荐覆盖深结或受保护的引导。
     if key == "frost_mage" then return false, "冰法循环独立调度" end

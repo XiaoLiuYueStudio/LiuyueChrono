@@ -1,15 +1,4 @@
--- ============================================================
--- 奶萨（恢复萨满）治疗循环
--- ==========================================
--- 百分比血线优先树（缺口按在途读条预计量修正后反推百分比）：
--- 应急   自然迅捷就绪(或buff在手)且最低血线<阈值 → 迅捷+治疗链组合宏
--- 地盾   场上无自己大地之盾 → 优先焦点，其次正在拉怪的坦克
--- 激流   危险Debuff目标 > 坦克/移动战目标 > 小队保底（均看血线）
--- 爆发   潮汐之力：排队要读链子时开（12秒治疗量+20%窗口，可关）
--- 图腾   法力之泉：法力<阈值且水之图腾槽空位时插入（可关）
--- 链子   最低血线<阈值时读常规治疗链填充（站桩）
--- 脱战   同样参与治疗决策（掉血就奶，全队满血才回空转席）
--- ============================================================
+-- 奶萨。危急时先救人，水之护盾独立于图腾和大地之盾维护。
 local _, LiuyueChrono = ...
 LiuyueChrono.Rotations = LiuyueChrono.Rotations or {}
 
@@ -24,9 +13,11 @@ local S = {
     ChainHeal = 55459,   -- 治疗链
     EarthShield = 49284, -- 大地之盾
     Riptide   = 61301,   -- 激流（施放用；在途追踪认 61295 的 SENT 事件）
-    NS        = 16188,   -- 自然迅捷（法术与buff同ID）
+    NS        = 16188,
+    HealingWave = 49273, LesserHeal = 49276,   -- 自然迅捷（法术与buff同ID）
     TidalForce = 55198,  -- 潮汐之力（12秒治疗量+20%，3分钟CD，天赋技；buff同ID）
     ManaSpring = 58774,  -- 法力之泉图腾（等级7）
+    WaterShield = 57960, ManaTide = 16190,
 }
 local RIPTIDE_SENT_ID = 61295
 
@@ -38,32 +29,8 @@ local SWIFT_CHAIN_KEY = 161880
 -- ==========================================
 
 -- ===== 治疗目标筛选（吸纳圣光之花 DRD_ZLMS_*，三治疗通用）=====
-local function TeamAllowed(unit)
-    if not UnitIsInMyRaid or not UnitIsInMyRaid(unit) then return true end
-    local n = tonumber(tostring(unit):match("raid(%d+)"))
-    if not n or not GetRaidRosterInfo then return true end
-    local sub = select(3, GetRaidRosterInfo(n))
-    if not sub then return true end
-    return LiuyueChrono:GetSpecConfig("healTeam" .. sub) ~= false
-end
-
-local function RoleAllowed(role)
-    local key = ({ TANK = "healRoleTank", MELEE = "healRoleMelee",
-                   RANGED = "healRoleRanged", HEALER = "healRoleHealer" })[role]
-    if not key then return true end
-    return LiuyueChrono:GetSpecConfig(key) ~= false
-end
-
-local function On(key)
-    return LiuyueChrono:GetSpecConfig(key) ~= false
-end
-
-
--- ===== 技能开关闸门（吸纳圣光之花面板）=====
--- 注意：S 表里没有 HealingWave / LesserHeal 这两个键（本专精循环走的是
--- ChainHeal + Riptide + EarthShield 三板斧），写成 [S.X] 会得到 nil 索引直接崩，
--- 所以只登记真实存在的技能。
 local GATE_KEY = {
+    [S.HealingWave]="enableHealingWave", [S.LesserHeal]="enableLesserHeal",
     [S.Riptide] = "enableRiptide",
     [S.ChainHeal] = "enableChainHeal",
     [S.EarthShield] = "enableEarthShield",
@@ -76,23 +43,15 @@ local function Gate(spellId)
 end
 
 -- 目标筛选总闸（小队/职责）
-local function UnitAllowed(unit)
-    if not TeamAllowed(unit) then return false end
-    if UnitGroupRolesAssigned then
-        local r = UnitGroupRolesAssigned(unit)
-        if r == "TANK" and not On("healRoleTank") then return false end
-        if r == "HEALER" and not On("healRoleHealer") then return false end
-    end
-    return true
-end
-
--- 候选资格 = 目标筛选通过 + 原 Healable 判定（替代直接调用 HK.Healable）
 local function HKHealable(unit, spell)
-    return UnitAllowed(unit) and HK.Healable(unit, spell)
+    return HK.Healable(unit, spell) and (not HK.ProfileAllows or HK.ProfileAllows(unit))
 end
 
 local function GetDefaultConfig()
     return {
+        autoWaterShield=true, pullWater=4, earthMode=1, useManaTide=true,
+        manaTidePct=30, preferChain=false, healIntensity=2,
+        healBurst=true, burstHealPct=70, partyHurtCount=3, raidHurtCount=8,
         swiftPercent     = 35,    -- 迅捷链应急血线
         riptidePercent   = 80,    -- 激流血线
         chainHealPercent = 95,    -- 治疗链血线
@@ -106,6 +65,7 @@ local function GetDefaultConfig()
         useManaTotem     = true,  -- 低蓝自动插法力之泉图腾（用户确认后新增）
         manaTotemPct     = 60,    -- 法力之泉图腾法力百分比阈值
         -- ===== 吸纳圣光之花面板（2026-11-02）：技能开关 =====
+        useSwiftChain        = true,
         enableRiptide        = true,  -- 使用激流
         enableChainHeal      = true,  -- 使用治疗链
         enableEarthShield    = true,  -- 使用大地之盾
@@ -129,11 +89,13 @@ local function GetDefaultConfig()
     }
 end
 
-local function LoadFlag(key)
+local function LoadFlag(key, default)
     local db = LiuyueChronoCommunityDB
-    if not db or type(db.specConfigs) ~= "table" then return false end
-    local cfg = db.specConfigs["resto_shaman"]
-    return (type(cfg) == "table") and (cfg[key] == true)
+    local cfg = db and db.specs and db.specs["resto_shaman"]
+    if cfg and cfg[key]~=nil then return cfg[key]==true end
+    local legacy = db and db.specConfigs and db.specConfigs["resto_shaman"]
+    if legacy and legacy[key]~=nil then return legacy[key]==true end
+    return default==true
 end
 local support40 = LoadFlag("support40BG")
 
@@ -141,6 +103,9 @@ local support40 = LoadFlag("support40BG")
 local tracker = HK.NewCastTracker({
     { id = S.ChainHeal, predict = 9000, unlockOnSuccess = true },
     { id = RIPTIDE_SENT_ID, predict = 2500, unlockOnSuccess = true },
+    { id = S.Riptide, predict = 2500, unlockOnSuccess = true },
+    { id = S.HealingWave, predict = 9500, unlockOnSuccess = true },
+    { id = S.LesserHeal, predict = 4500, unlockOnSuccess = true },
 })
 
 -- ==========================================
@@ -208,6 +173,24 @@ if Util.SpellName(S.ManaSpring) ~= nil then
     }
 end
 
+-- 在原有席位之后追加直疗。保持原来的队员宏、图腾和空闲编号稳定。
+local seatSpells,swiftSeats={},{}
+for _,id in ipairs({S.HealingWave,S.LesserHeal}) do
+    local spell=Util.SpellName(id) or (id==S.HealingWave and "治疗波" or "次级治疗波")
+    seatOf[id]={}
+    for _,unit in ipairs(UNITS) do
+        local key=4000+#RESTO_S_ACTIONS+1
+        RESTO_S_ACTIONS[#RESTO_S_ACTIONS+1]={key,"macro","/cast [@"..unit..",help,nodead] "..spell,GetSpellTexture(id)}
+        seatOf[id][unit]=key
+    end
+end
+for spell,map in pairs(seatOf) do
+    for _,seat in pairs(map) do
+        seatSpells[seat]=spell==SWIFT_CHAIN_KEY and S.ChainHeal or spell
+        if spell==SWIFT_CHAIN_KEY then swiftSeats[seat]=true end
+    end
+end
+
 local function Seat(key, unit)
     local m = seatOf[key]
     return m and m[unit] or NOOP_ID
@@ -232,148 +215,157 @@ local function ManaPct()
     return m / mx * 100
 end
 
--- 水之图腾槽是否空位（1=火/2=地/3=水/4=风；直读槽位状态不认名字，
--- 手工插过治疗之泉等水系图腾也算占用，不覆盖）
-local function WaterSlotFree()
-    if not GetTotemInfo then return true end
-    local has = GetTotemInfo(3)
-    return not has
+-- 自身维护技能只追加一份动作，保留原本所有队友的编号。
+local function selfAction(spell,name)
+    local key=4000+#RESTO_S_ACTIONS+1
+    RESTO_S_ACTIONS[#RESTO_S_ACTIONS+1]={key,"macro","/cast [@player] "..(Util.SpellName(spell) or name),GetSpellTexture(spell)}
+    return key
+end
+local WATER=selfAction(S.WaterShield,"水之护盾")
+local TIDE=selfAction(S.ManaTide,"法力之潮图腾")
+local earth,water,tide,spring,force={key="earthMode"},{},{},{},{}
+local waterRanks={52127,52129,52131,52134,52136,52138,24398,33736,57960}
+local waterIDs={}
+for _,id in ipairs(waterRanks) do waterIDs[id]=true end
+local function waterRank()
+    local rank=HK.ReadyRank(S.WaterShield)
+    if rank then return rank end
+    for i=#waterRanks-1,1,-1 do
+        local id=waterRanks[i]
+        if IsSpellKnown and IsSpellKnown(id) then return HK.ReadyRank(id) end
+    end
 end
 
-local function Decide(unitList, isParty)
-    local moving     = HK.IsMoving()
-    local cfgSwift   = Cfg("swiftPercent", 35)
-    local cfgRiptide = Cfg("riptidePercent", 80)
-    local cfgChain   = Cfg("chainHealPercent", 95)
-    local cfgTankHP  = Cfg("tankHealth", 40000)
-    local cfgDebuffs = Cfg("specialDebuffs", false)
-
-    local swiftCanCast = HK.SpellReady(S.NS) or HK.HasAura("player", S.NS, false, false)
-    local riptideReady = HK.SpellReady(S.Riptide)
-
-    -- 单趟扫描：各档位最低血线候选
-    local lowestPct, lowestUnit = 100, ""
-    local debuffPct, debuffUnit = 100, ""
-    local tankMovePct, tankMoveUnit = 100, ""
-    local partyPct, partyUnit = 100, ""
-    local chainPct, chainUnit = 100, ""
-    local esActive = false
-    local potentialESTank = ""
-    -- 优先治疗目标（面板 3 槽，GUID→unit 按优先级排序）+ 血线查表（prio 块按序取用）
-    local prio = HK.ResolvePriorityUnits(unitList)
-    local pctOf = {}
-
-    for _, unit in ipairs(unitList) do
-        if HKHealable(unit, S.ChainHeal) then
-            local hpMax = UnitHealthMax(unit)
-            local gap = HK.HealthGap(unit, tracker)
-            local pct = (hpMax > 0) and ((hpMax - gap) / hpMax * 100) or 100
-            pctOf[unit] = pct
-
-            if pct < lowestPct then lowestPct, lowestUnit = pct, unit end
-            if cfgDebuffs and HK.HasDangerDebuff(unit) and pct < debuffPct then
-                debuffPct, debuffUnit = pct, unit
-            end
-            -- 坦克判据：血厚且正被怪打（怪的目标的目标是自己）
-            local isTank = hpMax > cfgTankHP and UnitIsUnit(unit, unit .. "targettarget")
-            if (isTank or moving) and pct < tankMovePct then
-                tankMovePct, tankMoveUnit = pct, unit
-            end
-            if isParty and pct < partyPct then partyPct, partyUnit = pct, unit end
-            if pct < chainPct then chainPct, chainUnit = pct, unit end
-
-            if not esActive and HK.HasAura(unit, S.EarthShield, false, true) then
-                esActive = true
-            end
-            if isTank and potentialESTank == "" then potentialESTank = unit end
-        end
+local function personalShield()
+    local waterName=GetSpellInfo(S.WaterShield)
+    local earthName=GetSpellInfo(S.EarthShield)
+    local lightning=GetSpellInfo(49281)
+    for i=1,40 do
+        local name,_,_,_,_,_,_,_,_,id,alt=UnitBuff("player",i,"HELPFUL")
+        if not name then break end
+        if waterIDs[id] or waterIDs[alt] or name==waterName or name=="水之护盾" or name=="Water Shield" then return "water" end
+        if name==earthName or name=="大地之盾" or id==S.EarthShield or alt==S.EarthShield then return "earth" end
+        if name==lightning or name=="闪电之盾" or name=="闪电盾" or id==49281 or alt==49281 then return "lightning" end
     end
+end
 
-    -- 实验（默认关，设置→战斗设置 可开）：按「治疗权重」修正最低血线候选。
-    -- 权重 = 缺失比例 × 坦克/低血/被攻击加权；关闭时行为与 1.0.91 完全一致。
-    do
-        local V2 = LiuyueChrono.V2
-        if V2 and V2.Get and V2:Get("aux", "weightedHeal") then
-            local wu = V2.Aux:BestHealTarget(unitList)
-            if wu and pctOf[wu] then
-                lowestUnit, lowestPct = wu, pctOf[wu]
+local function manaAction()
+    if not Cfg("autoTotems",true) then return end
+    local has,name
+    if GetTotemInfo then has,name=GetTotemInfo(3) end
+    local mp=ManaPct()
+    local replaceable=not has or (name and (name==GetSpellInfo(S.ManaSpring) or name:find("法力之泉",1,true)))
+    local need=UnitAffectingCombat("player") and replaceable and Cfg("useManaTide",true)
+        and mp<Cfg("manaTidePct",30) and HK.ReadyRank(S.ManaTide)
+    if HK.Offer(tide,"player",need) then return TIDE end
+    if not need and MT_SEAT_ID and HK.Offer(spring,"player",not has and Cfg("useManaTotem",true)
+        and mp<Cfg("manaTotemPct",60) and HK.ReadyRank(S.ManaSpring)) then return MT_SEAT_ID end
+end
+
+local function Decide(unitList,isParty)
+    local moving=HK.IsMoving()
+    local intensity=({-5,0,3})[Cfg("healIntensity",2)] or 0
+    local cfgSwift=Cfg("swiftPercent",35)
+    local cfgRiptide=math.min(100,Cfg("riptidePercent",80)+intensity)
+    local cfgChain=math.min(100,Cfg("chainHealPercent",95)+intensity)
+    local cfgTankHP=Cfg("tankHealth",40000)
+    local cfgDebuffs=Cfg("specialDebuffs",false)
+    local minCount=LiuyueChrono.Tuning and LiuyueChrono:Tuning("chainCount") or 1
+    local count,pool,byUnit=0,{},{}
+    local low,debuff,tank,focused,prioHurt
+    local chain=Gate(S.ChainHeal) and HK.ReadyRank(S.ChainHeal)
+    local riptide=Gate(S.Riptide) and HK.ReadyRank(S.Riptide)
+    for _,unit in ipairs(unitList) do
+        if HKHealable(unit,S.ChainHeal) then
+            local max=UnitHealthMax(unit)
+            if max>0 then
+                local gap=HK.HealthGap(unit,tracker)
+                local pct=(1-gap/max)*100
+                local i={unit=unit,pct=pct}
+                pool[#pool+1]=i
+                byUnit[unit]=i
+                if pct<cfgChain then count=count+1 end
+                if gap>0 and (not low or pct<low.pct) then low=i end
+                local holding=max>cfgTankHP and UnitIsUnit(unit,unit.."targettarget")
+                local assigned=UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)=="TANK"
+                if holding then tank=tank or unit end
+                if (holding or assigned) and (not focused or pct<focused.pct) then focused=i end
+                if cfgDebuffs and HK.HasDangerDebuff(unit) and (not debuff or pct<debuff.pct) then debuff=i end
             end
         end
     end
-
-    -- 应急：迅捷链（移动中也可用，迅捷使链子瞬发）
-    if swiftCanCast and lowestUnit ~= "" and lowestPct < cfgSwift then
-        return Seat(SWIFT_CHAIN_KEY, lowestUnit)
+    for _,unit in ipairs(HK.ResolvePriorityUnits(unitList)) do
+        local i=byUnit[unit]
+        if i and i.pct<cfgChain then prioHurt=i; break end
     end
-
-    -- 大地之盾维持：优先目标[1] > 焦点 > 拉怪坦克
-    -- 优先目标存在时，盾不在其身上就挪过去（瞬发，仅 1 GCD）；否则维持旧逻辑（场上无盾才补）
-    local esPrio = prio[1]
-    if esPrio and HKHealable(esPrio, S.ChainHeal) then
-        if not HK.HasAura(esPrio, S.EarthShield, false, true) then
-            if Gate(S.EarthShield) then return Seat(S.EarthShield, esPrio) end
-        end
-    elseif not esActive then
-        if HKHealable("focus", S.ChainHeal) then
-            if Gate(S.EarthShield) then return Seat(S.EarthShield, "focus") end
-        end
-        if potentialESTank ~= "" then
-            if Gate(S.EarthShield) then return Seat(S.EarthShield, potentialESTank) end
+    local function direct(i)
+        if moving or not i then return end
+        for _,id in ipairs({S.HealingWave,S.LesserHeal}) do
+            local known=Gate(id) and HK.ReadyRank(id)
+            if known and HK.Healable(i.unit,known) then return Seat(id,i.unit) end
         end
     end
-
-    -- 激流：优先目标 > 危险Debuff > 坦克/移动战 > 小队保底
-    if riptideReady then
-        for _, pu in ipairs(prio) do
-            local pp = pctOf[pu]
-            if pp and pp < cfgRiptide then return Seat(S.Riptide, pu) end
+    local mode=HK.CareMode("earthMode","enableEarthShield")
+    local target,active=HK.CareTarget(earth,mode,unitList,S.EarthShield,tank)
+    -- 有人危急时，不允许维护、回蓝或普通目标权重抢走救命的一口。
+    if low and low.pct<=math.max(cfgSwift,45) then
+        if low.pct<=cfgSwift and chain and Cfg("useSwiftChain",true)
+            and (HK.ReadyRank(S.NS) or HK.HasAura("player",S.NS,false,false)) then
+            return Seat(SWIFT_CHAIN_KEY,low.unit)
         end
-        if cfgDebuffs and debuffUnit ~= "" and debuffPct < cfgRiptide then
-            if Gate(S.Riptide) then return Seat(S.Riptide, debuffUnit) end
+        if riptide then return Seat(S.Riptide,low.unit) end
+        local save=direct(low)
+        if save then return save end
+        if not moving and chain and count>=minCount then return Seat(S.ChainHeal,low.unit) end
+        return NOOP_ID
+    end
+    local pressure=HK.Pressure(pool)
+    local chainReady=chain and count>=minCount and not moving
+    local urgent=low and low.pct<70
+    local function chainAction()
+        if not chainReady or not low then return end
+        local i=low
+        if not pressure and not urgent and prioHurt then i=prioHurt end
+        local V2=LiuyueChrono.V2
+        if not pressure and not urgent and V2 and V2.Get and V2:Get("aux","weightedHeal") then
+            local candidate=byUnit[V2.Aux:BestHealTarget(unitList)]
+            if candidate and candidate.pct<cfgChain then i=candidate end
         end
-        if tankMoveUnit ~= "" and tankMovePct < cfgRiptide then
-            if Gate(S.Riptide) then return Seat(S.Riptide, tankMoveUnit) end
+        if not urgent and TF_SEAT_ID and Cfg("useTidalForce",true) and HK.Offer(force,"player",
+            HK.ReadyRank(S.TidalForce) and not HK.HasAura("player",S.TidalForce,false,false)) then return TF_SEAT_ID end
+        return Seat(S.ChainHeal,i.unit)
+    end
+    if chainReady and (pressure or Cfg("preferChain",false)) then return chainAction() end
+    if low and riptide and low.pct<cfgRiptide then
+        local i=low
+        if not urgent then
+            if prioHurt and prioHurt.pct<cfgRiptide then i=prioHurt
+            elseif debuff and debuff.pct<cfgRiptide then i=debuff
+            elseif focused and focused.pct<cfgRiptide then i=focused end
         end
-        if isParty and partyUnit ~= "" and partyPct < cfgRiptide then
-            if Gate(S.Riptide) then return Seat(S.Riptide, partyUnit) end
+        if urgent or moving or isParty or i==prioHurt or i==debuff or i==focused or not chainReady then
+            return Seat(S.Riptide,i.unit)
         end
     end
+    if urgent then return chainAction() or direct(low) or NOOP_ID end
 
-    -- 潮汐之力：排队要读链子（有人血线<链子线）时开，12秒窗口罩住后续链子/激流。
-    -- 天赋未学不推（IsSpellKnown 可用时加验，不可用时靠 SpellReady+宏失效兜底）
-    if Cfg("useTidalForce", true) and TF_SEAT_ID and chainUnit ~= "" and chainPct < cfgChain
-        and HK.SpellReady(S.TidalForce)
-        and not HK.HasAura("player", S.TidalForce, false, false)
-        and (not IsSpellKnown or IsSpellKnown(S.TidalForce)) then
-        return TF_SEAT_ID
-    end
+    local personal=personalShield()
+    local earthReady=target and HK.ReadyRank(S.EarthShield)
+    local selfEarth=earthReady and UnitIsUnit(target,"player") and (mode~=1 or personal=="earth")
+    local left=active and HK.AuraRemain(active,S.EarthShield,false,true) or 0
+    local refresh=target and (target~=active or (left>=0 and left<=3))
+    if target and UnitIsUnit(target,"player") and mode==1 and personal~="earth" then refresh=false end
+    if HK.Offer(earth,target,refresh and earthReady) then return Seat(S.EarthShield,target) end
 
-    -- 法力之泉图腾：法力<阈值且水之图腾槽空位时插入（一次插入长期生效，
-    -- 槽被占用后自然不再推）
-    if Cfg("autoTotems", true) and Cfg("useManaTotem", true) and MT_SEAT_ID
-        and ManaPct() < Cfg("manaTotemPct", 60) and WaterSlotFree()
-        and HK.SpellReady(S.ManaSpring)
-        and (not IsSpellKnown or IsSpellKnown(S.ManaSpring)) then
-        return MT_SEAT_ID
-    end
-
-    -- 常规治疗链填充（站桩）：优先目标 > 最低血线
-    if not moving then
-        for _, pu in ipairs(prio) do
-            local pp = pctOf[pu]
-            if pp and pp < cfgChain then return Seat(S.ChainHeal, pu) end
-        end
-        if chainUnit ~= "" and chainPct < cfgChain then
-            if Gate(S.ChainHeal) then return Seat(S.ChainHeal, chainUnit) end
-        end
-    end
-
+    local waterDue=Cfg("autoWaterShield",true) and not personal and not selfEarth
+        and not UnitIsDeadOrGhost("player") and not IsMounted() and HK.PullWindow("pullWater",4) and waterRank()
+    if HK.Offer(water,"player",waterDue) then return WATER end
+    local mana=manaAction()
+    if mana then return mana end
+    if chainReady then return chainAction() end
+    if low and low.pct<cfgChain then return direct(low) or NOOP_ID end
     return NOOP_ID
 end
-
--- ==========================================
--- 注册
--- ==========================================
 
 local function OPT_FOHL()
     local t = {}
@@ -386,8 +378,8 @@ local function OPT_FOHL()
     end
     t.hdrSkill = { type = "header", name = "【技能开关】", order = 40 }
     T("enableRiptide", "使用激流", nil, 41)
-    T("enableChainHeal", "使用治疗链", nil, 42)
-    T("enableEarthShield", "使用大地之盾", nil, 43)
+    T("enableChainHeal", "使用治疗链", "同时控制迅捷链与优先名单。关闭后按直疗开关补血。", 42)
+    T("useSwiftChain", "自然迅捷配合治疗链", "危急时使用，不受群疗人数影响。仍需开启治疗链。", 42.1)
     T("enableHealingWave", "使用治疗波", nil, 44)
     T("enableLesserHeal", "使用次级治疗波", nil, 45)
     t.hdrTarget = { type = "header", name = "【治疗目标筛选】", order = 60 }
@@ -411,7 +403,7 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
     meta = {
         class = "SHAMAN", tab = 3, order = 3, label = "奶萨",
         sqw = 400, sqwLabel = "法系400",
-        healer = true,
+        healer = true, idleAction = NOOP_ID,
         keyTalents = {
             { tab = 3, spellID = 61295, name = "激流" },
             { tab = 3, spellID = 49284, name = "大地之盾" },
@@ -462,8 +454,8 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useTidalForce", v) end,
             },
             autoTotems = {
-                type = "toggle", name = "自动提示图腾", order = 1.5,
-                desc = "关闭后不自动补法力之泉图腾。重新开启时仍沿用原来的低蓝阈值和图腾设置。",
+                type = "toggle", name = "自动插图腾", order = 1.5,
+                desc = "关闭后不自动使用法力之泉和法力之潮。水之护盾独立生效。",
                 get = function() return LiuyueChrono:GetSpecConfig("autoTotems") ~= false end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("autoTotems", v == true) end,
             },
@@ -490,7 +482,7 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
             },
             showPriorityHealPanel = {
                 type = "toggle", name = "优先治疗目标（开关）",
-                desc = "开关(面板+功能二合一)：开=显示面板且优先治疗生效；关=隐藏面板且停用优先治疗(名单保留、重开即恢复)。小面板（3 槽，选中目标点击添加）；大地之盾优先给优先目标[1]（焦点兜底），激流/治疗链优先给优先目标，仅治疗专精显示",
+                desc = "开关(面板+功能二合一)：开=显示面板且优先治疗生效；关=隐藏面板且停用优先治疗(名单保留、重开即恢复)。小面板（3 槽，选中目标点击添加）；大地之盾自动模式优先选名单中首个有效目标，激流/治疗链优先给优先目标，仅治疗专精显示",
                 order = 9.5,
                 get = function() return LiuyueChronoCommunityDB and LiuyueChronoCommunityDB.showPriorityHealPanel ~= false end,
                 set = function(_, v)
@@ -532,12 +524,32 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
             },
             rsNote = {
                 type = "description",
-                name = "|cFF888888说明：大地之盾自动挂焦点（焦点无效时给正在拉怪的坦克）；自然迅捷好着且有危急目标时自动交出迅捷链组合宏；排队读链子时自动开潮汐之力；低蓝自动插法力之泉图腾。脱战同样参与治疗，掉血就奶。|r",
+                name = "|cFF888888水盾与图腾可分别设置。大地盾自动按优先名单、友方焦点和坦克选人。迅捷急救不受治疗链人数限制。|r",
                 order = 10, fontSize = "medium",
             },
         }
+t.enableEarthShield=HK.CareOption("earthMode","enableEarthShield",nil,"大地之盾目标",43)
+        t.autoWaterShield={type="toggle",name="自动水之护盾",order=1.1,
+            desc="缺盾时给自己补水盾，不占用图腾开关。急救优先，不替换身上已有的大地盾或闪电盾。",
+            get=function() return Cfg("autoWaterShield",true) end,
+            set=function(_,v) LiuyueChrono:SetSpecConfig("autoWaterShield",not not v) end}
+        t.pullWater=HK.Range("pullWater","倒数水之护盾（秒）",1.2,0,10,0.5,4,"倒数开始后，进入指定秒数才补盾。0 只关闭倒数期间补盾。")
+        t.useManaTide={type="toggle",name="自动法力之潮图腾",order=7.1,
+            desc="战斗中低蓝且已学会时使用，允许替换法力之泉，保留其他水图腾。受自动插图腾控制。",
+            get=function() return Cfg("useManaTide",true) end,
+            set=function(_,v) LiuyueChrono:SetSpecConfig("useManaTide",not not v) end}
+        t.manaTidePct=HK.Range("manaTidePct","法力之潮法力线（%）",7.2,10,90,5,30)
+        t.preferChain={type="toggle",name="积极治疗链",order=4.1,
+            desc="满足治疗链人数后优先读链。移动时仍可用激流，危急时先救最低血队员。",
+            get=function() return Cfg("preferChain",false) end,
+            set=function(_,v) LiuyueChrono:SetSpecConfig("preferChain",not not v) end}
+        t.healIntensity=HK.Choice("healIntensity","治疗强度",4.2,{"节蓝","正常","积极"},2,
+            "节蓝下调激流和治疗链血线5个百分点，积极上调3个百分点。迅捷急救血线独立。")
+        HK.PressureOptions(t)
         for k, v in pairs(OPT_FOHL()) do t[k] = v end
-        return t
+        return HK.RefreshOnEdit(t,function()
+            lastSeatID,lastCalcTime=nil,GetTime()-1
+        end)
     end,
 
     GetNextSpell = function()
@@ -550,10 +562,17 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
         end
         local now = GetTime()
         -- 半秒缓存内也要立即撤销已关闭的法力之泉，不能把上一次的推荐继续交给按键。
-        if MT_SEAT_ID and lastSeatID==MT_SEAT_ID and (not Cfg("autoTotems",true) or not Cfg("useManaTotem",true)) then
+        if (seatSpells[lastSeatID] and not Gate(seatSpells[lastSeatID]))
+            or (lastSeatID and lastSeatID==TF_SEAT_ID and (not Gate(S.ChainHeal) or not Cfg("useTidalForce",true)))
+            or (swiftSeats[lastSeatID] and not Cfg("useSwiftChain",true)) then
+            lastSeatID, lastCalcTime=nil,now-0.5
+        end
+        if (MT_SEAT_ID and lastSeatID==MT_SEAT_ID and (not Cfg("autoTotems",true) or not Cfg("useManaTotem",true)))
+            or (lastSeatID==TIDE and (not Cfg("autoTotems",true) or not Cfg("useManaTide",true)))
+            or (lastSeatID==WATER and (not Cfg("autoWaterShield",true) or personalShield())) then
             lastSeatID, lastCalcTime = nil, now-0.5
         end
-        if (now - lastCalcTime >= 0.5) and (GCD <= Util.CastWindow()) then
+        if (now - lastCalcTime >= 0.25) and (GCD <= Util.CastWindow()) then
             lastCalcTime = now
             -- 分组形态走 HK.GroupMode()：原先直接问 GetNumRaidMembers /
             -- GetNumPartyMembers，这两个 API 在 5.0.4 就被移除了，当前环境恒为 nil
@@ -569,7 +588,7 @@ LiuyueChrono:RegisterRotation("resto_shaman", {
                 unitList = { "player" }
             end
             -- 不治疗名单/停疗光环过滤（返回子集，席位口径不变）
-            unitList = HK.FilterUnits(unitList)
+            unitList = HK.DistinctUnits(HK.FilterUnits(unitList))
             lastSeatID = Decide(unitList, mode ~= "raid")
         end
         return lastSeatID or NOOP_ID

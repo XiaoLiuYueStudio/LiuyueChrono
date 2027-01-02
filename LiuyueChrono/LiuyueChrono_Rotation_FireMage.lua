@@ -512,12 +512,12 @@ local function GetNextSpell()
     --    偏离说明：参考战斗分支带 hanbingzhiRank~=1（寒冰指天赋等级，冰法残留
     --    全局变量，火法恒 nil → 恒真），是死条件，已删。
     -- ============================================================
-    if moltenArmorCD <= CastWindow and IsSpellKnown(S.MoltenArmor) then
+    if moltenArmorCD <= CastWindow and IsSpellKnown(S.MoltenArmor) and not (LiuyueChrono.Preparation and LiuyueChrono.Preparation:OtherArmor(false)) then
         if inCombat then
             if moltenArmorBuff == 0 then
                 return S.MoltenArmor
             end
-        elseif moltenArmorBuff <= 300 then
+        elseif moltenArmorBuff < 300 then
             return S.MoltenArmor
         end
     end

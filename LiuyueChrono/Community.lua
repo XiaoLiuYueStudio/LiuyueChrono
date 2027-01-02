@@ -69,6 +69,9 @@ local function equipment(slot)
     return (id and GetItemInfo(id)) or ("装备栏 "..slot), GetInventoryItemTexture("player",slot)
 end
 local function describe(plan, action)
+    local prep=L.Preparation and L.Preparation.bySeat[action]
+    if prep then return prep.displayLabel,prep.prepItem and GetItemIcon and GetItemIcon(prep.prepItem) or (prep.displaySpell and GetSpellTexture(prep.displaySpell)) end
+    if action==-761 and not UnitAffectingCombat("player") then return "" end
     if not action then return "等待" end
     if labels[action] then return labels[action] end
     local rotation = L.Rotations[plan]
@@ -86,8 +89,19 @@ local function describe(plan, action)
     -- 治疗动作编号也可能是 13 / 14，先按治疗方案识别，避免误报饰品。
     if rotation and rotation.meta and rotation.meta.healer then
         local a = rotation.ActionEntries and rotation.ActionEntries[action]
+        if not a or a[1]~=action then
+            for _,v in ipairs(rotation.ActionEntries or {}) do if v[1]==action then a=v; break end end
+        end
         if a and a[1] == action then
             if a[3] == "/stopmacro" then return "等待" end
+            if not a.hint and (plan=="resto_shaman" or plan=="holy_paladin") then
+                local target=a[3]:match("@(%w+)")
+                local name=a[3]:match("/cast%s+([^\n]+)")
+                if target and name then
+                    local who=UnitIsUnit(target,"player") and "自己" or UnitName(target)
+                    return (name:gsub("%b[]%s*","")).." · "..(who or target),a[4]
+                end
+            end
             if a.hint then
                 local who = UnitIsUnit(a.unit,"player") and "自己" or UnitName(a.unit)
                 return a.hint.." · "..(who or "当前目标"), a[4]
@@ -160,6 +174,20 @@ local function buildRescuePanel(rot)
         end)
         update()
     end
+    if L.Preparation then
+        local toggle=AzeUI:Button(panel,"","normal",133,26)
+        toggle:SetPoint("TOPLEFT",351,0)
+        local function update()
+            toggle:SetText("脱战准备 · "..(L:GetSpecConfig("prepCheck")==false and "关" or "开"))
+        end
+        toggle:SetScript("OnClick",function()
+            if L.Registry.ResolveActivePlan()~="resto_druid" then return end
+            L:SetSpecConfig("prepCheck",L:GetSpecConfig("prepCheck")==false)
+            L.Preparation:Reset()
+            update()
+        end)
+        update()
+    end
     control("nsMode","自然迅捷",0,0,202)
     control("nsPercent","血线",210,0,133)
     control("innervateMode","激活",0,-34,202)
@@ -183,7 +211,7 @@ local function buildRaidPanel()
                 b:SetText(o.name.." · "..(o.values and o.values[v] or (v and "开" or "关")))
             end
         end
-        panel.nextPage:SetText("首领机制与保命    "..group.." / "..pages.."    ›")
+        panel.nextPage:SetText(((active=="holy_paladin" or active=="resto_shaman") and "治疗设置    " or (active=="enhancement" or active=="arms_warrior" or active=="frost_mage") and "专精与首领设置    " or "首领机制与保命    ")..group.." / "..pages.."    ›")
     end
     for i=1,6 do
         local b=AzeUI:Button(panel,"","normal",238,26)
@@ -210,8 +238,58 @@ local function buildRaidPanel()
     function panel:Load(plan,rot)
         if active==plan then return end
         active,group,entries=plan,1,{}
-        local opts=rot.GetOptions()
-        if opts.autoTotems then entries[#entries+1]=opts.autoTotems end
+        local opts=rot.GetOptions and rot.GetOptions() or {}
+        if plan=="holy_paladin" or plan=="resto_shaman" then
+            local keys=plan=="holy_paladin" and {
+                "autoBeaconFocus","autoSacredShield","enableFlash","preCast","useHolyShock","shockMode",
+                "emergencyPct","directBeacon","beaconEarly","pullBeacon","pullSacred","useManaRestore"
+            } or {"autoWaterShield","pullWater","enableEarthShield","preferChain","autoTotems","useManaTide",
+                "manaTidePct","useManaTotem","manaTotemPct","useSwiftChain","swiftPercent","useTidalForce"}
+            for _,key in ipairs({"healIntensity","healBurst","burstHealPct","partyHurtCount","raidHurtCount"}) do keys[#keys+1]=key end
+            for _,key in ipairs(keys) do
+                local opt=opts[key]
+                if key=="autoBeaconFocus" or key=="autoSacredShield" or key=="enableEarthShield" then
+                    local ids={1,2,3,8,7}
+                    entries[#entries+1]={name=opt.name,values={"自动","自己","手动后续","指定队友","关闭"},
+                        get=function()
+                            for i,mode in ipairs(ids) do if mode==opt.get() then return i end end
+                            return 1
+                        end,
+                        set=function(_,v)
+                            if ids[v]==8 and not UnitIsFriend("player","target") then v=opt.get()==7 and 3 or 5 end
+                            opt.set(nil,ids[v])
+                        end}
+                elseif opt.type=="range" then
+                    local values={}
+                    for v=opt.min,opt.max,opt.step do values[#values+1]=tostring(v) end
+                    entries[#entries+1]={name=opt.name,values=values,
+                        get=function() return 1+math.floor((opt.get()-opt.min)/opt.step+0.5) end,
+                        set=function(_,v) opt.set(nil,opt.min+(v-1)*opt.step) end}
+                else entries[#entries+1]=opt end
+            end
+        elseif plan=="elemental" then
+            for _,key in ipairs({"autoTotems","autoBurst","useFireElemental","autoVolcano",
+                "volcanoPlacement","volcanoTiming","useElementalMastery","protectMasteryHaste",
+                "elementalRing","autoThunderstorm","stormMana","autoWaterShield","flameImbue",
+                "shieldPull","totemPull","boltPull","recallAfterFight","hexCharmed","smartChainLightning","chainMinimum",
+                "sunwellSingleChain","earthSingleChain","enableFlameShock","multidotFlameShock"}) do
+                entries[#entries+1]=opts[key]
+            end
+        elseif plan=="enhancement" or plan=="arms_warrior" or plan=="frost_mage" then
+            local keys=plan=="enhancement" and {"enhCallMode","enhMagmaMode","enhMagmaLife","enableFireNova","enhNovaMana","useFireElemental","recallAfterFight"}
+                or plan=="arms_warrior" and {"armsThunder","armsThunderCount","heroicFloor","heroicLustFloor","armsSlamCap","armsPauseQueued"}
+                or {"autoMirror","mirrorTiming"}
+            for _,key in ipairs(keys) do
+                local opt=opts[key]
+                if opt.type=="range" then
+                    local values={}
+                    for n=opt.min,opt.max,opt.step do values[#values+1]=tostring(n) end
+                    entries[#entries+1]={name=opt.name,values=values,
+                        get=function() return 1+math.floor((opt.get()-opt.min)/opt.step+.5) end,
+                        set=function(_,v) opt.set(nil,opt.min+(v-1)*opt.step) end}
+                else entries[#entries+1]=opt end
+            end
+        elseif opts.autoTotems then entries[#entries+1]=opts.autoTotems end
         for _,row in ipairs(rot.mageSettings or {}) do entries[#entries+1]=opts[row[1]] end
         for _,row in ipairs(rot.raidSettings or {}) do entries[#entries+1]=opts[row[1]] end
         if rot.meta.class=="MAGE" or rot.meta.class=="HUNTER" then
@@ -233,8 +311,29 @@ local function buildRaidPanel()
             end,set=function(_,v) o.set(nil,keys[v]) end}
         end
         if rot.meta.class=="HUNTER" then
+            choice("bmVolleyMode",{"关","指向","鼠标","手动"},{"off","hover","cursor","manual"},1)
+            choice("hunterVolleyCount",{"3","4","5","6","7"},{3,4,5,6,7},2)
+            choice("hunterOocMana",{"关","30","50","60","70","80","90"},{0,30,50,60,70,80,90},1)
+            choice("bmHawkLead",{"动态","2","3","4","5"},{0,2,3,4,5},1)
+            choice("hunterViperEnter",{"5","8","10","12","15","22"},{5,8,10,12,15,22},6)
+            choice("hunterViperExit",{"30","35","40","45","55","65"},{30,35,40,45,55,65},5)
+
             choice("hunterMisdirectionTarget",{"自动","焦点","坦克","宠物"},{"auto","focus","tank","pet"},1)
             if plan=="survival" then choice("hunterAimedMode",{"自动","优先瞄准","只用多重","仅移动瞄准","仅站定瞄准"},{"always","prefer","off","moving","stationary"},1) end
+        end
+        if L.Preparation then
+            for _,row in ipairs(L.Preparation:Options(plan)) do
+                local r=row
+                local labels={}
+                for i,k in ipairs(r.order or {}) do labels[i]=r.values[k] end
+                entries[#entries+1]={name=r.text,values=r.order and labels or nil,
+                    get=function()
+                        if not r.order then return r.get() end
+                        for i,k in ipairs(r.order) do if k==r.get() then return i end end
+                        return 1
+                    end,
+                    set=function(_,v) r.set(r.order and r.order[v] or v) end}
+            end
         end
         draw()
     end
@@ -250,7 +349,12 @@ local function refresh()
         label = "请选择专精"
     else
         L._lastAPLError=nil
+        if L.Preparation then L.Preparation:RefreshBagActions() end
         action = L.APL:GetNextSpell()
+        if L.Preparation then
+            local a=L.Preparation.bySeat[action]
+            L.Preparation.last=a and a.displayLabel or nil
+        end
         if L._lastAPLError then error(L._lastAPLError) end
         label,image = describe(plan,action)
     end
@@ -285,7 +389,7 @@ local function refresh()
         local p=panels[page]
         pageButton:SetText(p and p.title or "概览")
         local rescue = not p and plan == "resto_druid" and class == "DRUID" and rot ~= nil
-        local raid = not p and rot and rot.meta.class==class and (rot.mageSettings~=nil or rot.raidSettings~=nil or plan=="resto_shaman")
+        local raid = not p and rot and rot.meta.class==class and not rescue and (L.Preparation or rot.mageSettings~=nil or rot.raidSettings~=nil or plan=="resto_shaman" or plan=="holy_paladin")
         if raid then
             if not raidPanel then raidPanel=buildRaidPanel() end
             raidPanel:Load(plan,rot)
@@ -295,6 +399,8 @@ local function refresh()
         if rescuePanel then rescuePanel:SetShown(rescue) end
         if p then
             body:SetText(display(invoke(p),1800))
+        elseif raid and (plan=="holy_paladin" or plan=="resto_shaman") then
+            body:SetText("当前建议    "..label.."\n\n左键切换，右键反向调整。指定队友前请先选中对方。\n仅提示下一步操作，需手动选择目标和施法。")
         elseif raid then
             body:SetText("当前建议    "..label.."\n\n左键切换，右键反向调整。团本设置按专精保存，OT 检测全职业共用。\n只提示操作，请手动施法。")
         elseif rescue then
@@ -329,7 +435,7 @@ local function label(parent,x,y,w,h)
 end
 local function build()
     window=AzeUI:Panel("LiuyueChronoWindow",520,340)
-    window.title:SetText("小六月 · 时光    1.2.4")
+    window.title:SetText("小六月 · 时光    1.2.5")
     window:SetClampedToScreen(true)
     local function button(x,w,cb)
         local b=AzeUI:Button(window,"","normal",w,26)
@@ -391,7 +497,7 @@ L:RegisterEvent("PLAYER_LOGIN",function()
     SLASH_LIUYUECHRONO1="/lyc"
     SlashCmdList.LIUYUECHRONO=function(msg)
         if msg=="status" then
-            L:Print(lastProblem or ("v1.2.4 · "..tostring(current.plan)))
+            L:Print(lastProblem or ("v1.2.5 · "..tostring(current.plan)))
             for id,why in pairs(faults) do L:Print(id.." "..why) end
         else window:SetShown(not window:IsShown()) end
     end

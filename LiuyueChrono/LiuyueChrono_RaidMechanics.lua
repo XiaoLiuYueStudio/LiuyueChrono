@@ -53,7 +53,17 @@ local function attach(plan,r)
     local a=r.ActionEntries
     if c~="MAGE" then
         if not support then add("raidGaze","曼多基尔凝视停手",true,"本人中 24314 时停手，解除后恢复。") end
-        add("raidFear","恐惧解控",true,"战士优先狂暴之怒，人类或亡灵可用已学的种族技能解本人恐惧。")
+        add("raidFear",(c=="WARRIOR" or plan=="retribution") and "自动解控" or "恐惧解控",true,
+            "本人受到已识别的控制时解控。关闭后停用该项下的种族和职业解控，圣女忏悔由独立开关管理。")
+        if c=="WARRIOR" then
+            add("warriorBreak","狂暴之怒解控",true,"优先解除恐惧、闷棍和凿击，不用于普通昏迷。")
+            add("warriorRaceBreak","种族解控兜底",true,"狂暴之怒不可用时，用人类或亡灵种族技能解恐惧。")
+            if plan=="fury_warrior" then
+                add("ragePurpose","狂暴之怒用途",1,"回怒档仅在学会强化狂暴之怒、已接敌且缺怒时生效。",{"保留解控","缺怒时回怒"})
+            end
+        elseif plan=="retribution" then
+            add("retBreak","圣盾术解控",2,"副本内本人受到恐惧、致盲、凿击、闷棍或明确昏迷时，优先可用种族解控。智能档保留30秒内的翅膀。自律和翅膀期间均不交。圣女忏悔单独设置。",{"关闭","智能","优先解控"})
+        end
         -- 敏锐/奇袭以及部分 DK 方案复用同一动作表。
         if not registered[a] then
             registered[a]=true
@@ -181,6 +191,7 @@ local carried={frost_dk=51271,frost_dk_blood=51271,frost_dk_unholy=51271,retribu
     fury_warrior=12292,combat=13750,subtlety=51713}
 function R.Hold(plan,name)
     if not R.plans[plan] or not UnitAffectingCombat("player") or (L.WAHost and L.WAHost:IsWA()) then return false end
+    if hunter[plan] and L.Hunter.ControlWindow(L.Hunter.Scene()) then return true end
     if name=="夜之魇" or name=="Nightbane" then
         if not recognized(662,"夜之魇") or not enabled("raidFlight") then return false end
         local pct=hp("target")
@@ -200,18 +211,28 @@ function R.Hold(plan,name)
     return R.PairHold(7,8,10)
 end
 
-local fear={ [36922]=true,[64386]=true,["恐惧"]=true,["恐惧尖啸"]=true,["低沉咆哮"]=true,["惊骇尖啸"]=true,
-    ["心灵尖啸"]=true,["破胆咆哮"]=true,["破胆怒吼"]=true,["煽动惊恐"]=true,["恐吓"]=true,["恐慌"]=true,["恐惧嚎叫"]=true }
+local control,failedUntil=nil,{}
+local function failed(u,_,id)
+    if u=="player" and (id==18499 or id==59752 or id==7744 or id==642) then failedUntil[id]=GetTime()+1.5 end
+end
+local function scanControl(now)
+    control=U.ControlKind and U.ControlKind() or (U.HasFear and U.HasFear() and "fear")
+    return control=="fear"
+end
 local function scan(now)
     if scanAt and now-scanAt<0.3 then return end
     scanAt,feared,gaze,repent,exhausted=now,false,false,false,false
-    if U.HasFear and U.HasFear() then feared=true end
+    feared=scanControl(now)
     for i=1,40 do
         local name,_,_,_,_,e6,e7,_,_,a,b=UnitDebuff("player",i)
         if not name then break end
         local expiry=type(e7)=="number" and e7 or e6
         if type(expiry)~="number" or expiry==0 or expiry>now then
-            if fear[a] or fear[b] or fear[name] then feared=true end
+            if type(expiry)~="number" or expiry==0 or expiry-now>0.25 then
+                if U.FearAura and U.FearAura(name,a,b) then feared=true end
+                if name=="闷棍" or name=="凿击" or a==1776 or a==51724 or b==1776 or b==51724 then control="sap"
+                elseif name=="致盲" or a==2094 or b==2094 then control="blind" end
+            end
             if a==24314 or b==24314 or name=="威慑凝视" or name=="威吓凝视" then gaze=true end
             if a==29511 or b==29511 or name=="忏悔" then repent=true end
             if a==25771 or b==25771 or name=="自律" then exhausted=true end
@@ -220,6 +241,7 @@ local function scan(now)
 end
 local _,race=UnitRace("player")
 local function ready(id)
+    if (failedUntil[id] or 0)>GetTime() then return false end
     if not GetSpellInfo(id) or not (IsSpellKnown(id) or (IsPlayerSpell and IsPlayerSpell(id))) then return false end
     local usable=not IsUsableSpell or IsUsableSpell(id)
     return usable and usable~=0 and U.CD(id,CS:GetSpellCD(61304))<=0.05
@@ -229,9 +251,11 @@ local function offer(id,now)
     if now-offeredAt<0.6 then return id end
 end
 if class~="MAGE" then
+    L:RegisterEvent("UNIT_SPELLCAST_FAILED",failed)
+    L:RegisterEvent("PLAYER_REGEN_ENABLED",function() wipe(failedUntil) end)
     L:RegisterEvent("UNIT_AURA",function(u) if u=="player" then scanAt=nil end end)
     L:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED",function(u,_,id)
-        if u=="player" and (id==59752 or id==7744 or id==18499) then lastFear=GetTime() end
+        if u=="player" and (id==59752 or id==7744 or id==18499 or id==642) then lastFear=GetTime() end
     end)
 end
 function R.Evaluate()
@@ -242,21 +266,30 @@ function R.Evaluate()
     local now=GetTime()
     scan(now)
     if gaze and R.plans[plan] and enabled("raidGaze") and R.Enabled(787,"血领主曼多基尔") then return STOP end
-    if feared and enabled("raidFear") then
+    local ret=plan=="retribution"
+    local shieldMode=ret and (L:GetSpecConfig("retBreak") or 2)
+    local canShield=(repent or (ret and (feared or control))) and (ret or plan=="holy_paladin") and not exhausted and (CS:GetBuff("player",31884,"HELPFUL") or 0)==0
+    local wingsSafe=canShield and (not ret or not IsSpellKnown(31884) or (CS:GetSpellCD(31884) or 0)>30)
+    if (not repent or not ret) and (feared or (class=="WARRIOR" and control=="sap") or (ret and control))
+        and enabled("raidFear") then
         if lastFear and now-lastFear<0.8 then return -761 end
-        if class=="WARRIOR" and ready(18499) then return offer(RAGE,now) end
-        if race=="Human" and ready(59752) then
+        if class=="WARRIOR" and (feared or control=="sap") and enabled("warriorBreak") and ready(18499) then return offer(RAGE,now) or -761 end
+        local raceOK=class~="WARRIOR" or enabled("warriorRaceBreak")
+        if raceOK and race=="Human" and ready(59752) then
             local n=GetSpellInfo(59752)
-            if n=="生存意志" or n=="自利" or n=="Every Man for Himself" or n=="Will to Survive" then return offer(HUMAN,now) end
-        elseif race=="Scourge" and ready(7744) then
+            if n=="生存意志" or n=="自利" or n=="Every Man for Himself" or n=="Will to Survive" then return offer(HUMAN,now) or -761 end
+        elseif raceOK and feared and race=="Scourge" and ready(7744) then
             local n=GetSpellInfo(7744)
-            if n=="被遗忘者的意志" or n=="亡灵意志" or n=="Will of the Forsaken" then return offer(UNDEAD,now) end
+            if n=="被遗忘者的意志" or n=="亡灵意志" or n=="Will of the Forsaken" then return offer(UNDEAD,now) or -761 end
+        end
+        if ret and shieldMode~=1 and canShield and (shieldMode==3 or wingsSafe) and ready(642) then
+            local kind=IsInInstance and select(2,IsInInstance())
+            if kind=="raid" or kind=="party" then return offer(SHIELD,now) or -761 end
         end
     end
-    if repent and not exhausted and (plan=="retribution" or plan=="holy_paladin")
+    if repent and canShield and (plan=="retribution" or plan=="holy_paladin")
         and L:GetSpecConfig("raidRepent")==true
-        and (plan~="retribution" or not IsSpellKnown(31884) or CS:GetSpellCD(31884)>30)
-        and CS:GetBuff("player",31884,"HELPFUL")==0
+        and (not ret or wingsSafe)
         and (L.currentEncounterID==654 or L.currentEncounterID==100654 or UnitName("target")=="贞节圣女"
             or UnitName("boss1")=="贞节圣女") and recognized(654,"贞节圣女") and ready(642) then return offer(SHIELD,now) end
 end

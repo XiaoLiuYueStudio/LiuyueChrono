@@ -254,7 +254,7 @@ local function GetNextSpell()
     -- ── 脱战/无目标 ──────────────────────────────────
     if not inCombat or not UnitExists("target") or not UnitCanAttack("player", "target") or UnitIsDead("target") then
         local felArmorBuff = CS:GetBuff("player", B.FelArmor)
-        if felArmorBuff >= 0 and felArmorBuff < 300 then
+        if felArmorBuff >= 0 and felArmorBuff < 300 and not (LiuyueChrono.Preparation and LiuyueChrono.Preparation:OtherArmor(true)) then
             return S.FelArmor
         end
         if not inCombat and not (IsMounted and IsMounted()) and (not UnitExists("pet") or UnitIsDead("pet")) then

@@ -44,10 +44,10 @@ local function Decide()
             end
         end
     end
-    local pool = HK.FilterUnits(units)
+    local pool = HK.DistinctUnits(HK.FilterUnits(units))
     for _, unit in ipairs(pool) do
         local guid = UnitGUID(unit)
-        local healable = guid and not seen[guid] and HK.Healable(unit, S.flash)
+        local healable = guid and not seen[guid] and HK.ProfileAllows(unit) and HK.Healable(unit, S.flash)
         if healable then
             seen[guid] = true
             local maxHealth = UnitHealthMax(unit)

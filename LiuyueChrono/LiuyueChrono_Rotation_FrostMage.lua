@@ -296,6 +296,7 @@ local openerBase, lastBoltAt, lastBoltGUID
 local lastFrostSig = ""       -- 【诊断日志 10-21】深结/霜火决策日志限流签名：离散状态(near/casting/fingers/aoe/预判)变化才记一行，防每帧刷屏
 local lastCastingForPad, frostboltPadCount, conePadCount = false, 0, 0
 local lastFrostCast, lastFrostCastAt
+local boltStartGUID,boltCast,mirrorOffer,mirrorCastAt
 local unitBoltCount = 0  -- 战斗日志计数不可用时，仍以本机施法成功事件补计。
 
 -- ============================================================
@@ -310,17 +311,36 @@ do
     f:RegisterEvent("PLAYER_REGEN_DISABLED")
     f:RegisterEvent("PLAYER_REGEN_ENABLED")
     f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+    f:RegisterEvent("UNIT_SPELLCAST_START")
+    f:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
+    f:RegisterEvent("UNIT_SPELLCAST_FAILED")
     local fightStart = 0
     local baseCone, baseNova, baseBolt = 0, 0, 0
-    f:SetScript("OnEvent", function(_, event, unit, _, spell)
+    f:SetScript("OnEvent", function(_, event, unit, castID, spell)
+        if event=="UNIT_SPELLCAST_START" then
+            if unit=="player" then
+                lastBoltAt=nil
+                boltStartGUID,boltCast=nil,nil
+                if spell==S.Frostbolt then boltStartGUID,boltCast=UnitGUID("target"),castID end
+            end
+            return
+        elseif event=="UNIT_SPELLCAST_INTERRUPTED" or event=="UNIT_SPELLCAST_FAILED" then
+            if unit=="player" and spell==S.Frostbolt and castID==boltCast then
+                boltStartGUID,boltCast,lastBoltAt=nil,nil,nil
+            end
+            return
+        end
         if event=="UNIT_SPELLCAST_SUCCEEDED" then
+            if unit=="player" and spell==S.MirrorImage then mirrorCastAt=GetTime() end
             if unit=="player" and (spell==S.Frostbolt or spell==S.DeepFreeze or spell==S.Frostfire
                 or spell==S.ConeOfCold or spell==S.FrostNova or spell==S.IceLance) then
                 lastFrostCast,lastFrostCastAt=spell,GetTime()
             end
             if unit=="player" and spell==S.Frostbolt then
                 unitBoltCount=unitBoltCount+1
-                lastBoltAt, lastBoltGUID=GetTime(),UnitGUID("target")
+                lastBoltAt=GetTime()
+                lastBoltGUID=(castID==boltCast and boltStartGUID) or UnitGUID("target")
+                boltStartGUID,boltCast=nil,nil
             end
             return
         end
@@ -330,6 +350,8 @@ do
             icyVeinsOpened,deepFreezeLatch,coneLatch,novaLatch=false,false,false,false
             conePadCount,lastCastingForPad,frostboltPadCount=0,false,0
             lastFrostCast,lastFrostCastAt=nil,nil
+            mirrorOffer,mirrorCastAt,boltStartGUID,boltCast=nil,nil,nil,nil
+            unitBoltCount=0
             local fv=FrostVariant()
             if fv then fv:ResetCombat() end
             return
@@ -380,7 +402,8 @@ function LiuyueChrono.FrostState()
     local fv = FrostVariant()
     local moroesSnow = heroBuff~=0 and fv and APL:IsBossFight() and fv:MoroesSnow()
     local wave = fv and (fv:VariantKey()=="melee" or moroesSnow) and fv:Nearby()
-    local aoeCount = wave and (LiuyueChrono:IsForceSingle() and 0 or wave.n) or GetAOECount()
+    local rangedPack=not wave and LiuyueChrono.FrostResolveVariant()=="ranged" and LiuyueChrono._frostVariant and LiuyueChrono._frostVariant:RangedPack()
+    local aoeCount = LiuyueChrono:IsForceSingle() and 0 or wave and wave.n or rangedPack and rangedPack.n or GetAOECount()
     local pair = wave and aoeCount==2 and wave.pair
     local coneCastGate = (aoeCount >= 3) or pair or
         (heroBuff == 0 and effFBCT > (aoeCount == 2 and 1.2 or 1.4))
@@ -408,7 +431,7 @@ function LiuyueChrono.FrostState()
         fast = aoeCount>=3 or (aoeCount>=2 and moving),
         isMeleeIce = (ResolveFrostVariant() ~= "ranged"),
         useFrostNova = LiuyueChrono:GetSpecConfig("useFrostNova"),
-        packSafe = not (wave and wave.unsafe), packStable = not wave or wave.stable,
+        packSafe = not (wave and wave.unsafe or rangedPack and rangedPack.unsafe), packStable = not wave or wave.stable,
         pair = pair,
         near = FrostNear(),
     }
@@ -544,10 +567,13 @@ local function GetNextSpell()
         conePadCount, lastCastingForPad, frostboltPadCount = 0, false, 0
         if FV then FV:ResetCombat() end
         openerBase,lastBoltAt,racialOfferAt,heroSeen=nil,nil,nil,nil
+        mirrorOffer,mirrorCastAt=nil,nil
     end
     local combatTime = combatStartTime and (GetTime() - combatStartTime) or 0
     local CW = LiuyueChrono.CastWatch
     local fbEventCount = CW and CW.PlayerCastCount and CW:PlayerCastCount(frostbolt) or nil
+    -- 两路事件可能到达顺序不同，不相加；战斗日志缺失时仍认可本机施法成功。
+    if unitBoltCount>0 then fbEventCount=math.max(unitBoltCount,fbEventCount or 0) end
     if inCombat and fbEventCount and (not openerBase or fbEventCount<openerBase) then openerBase=fbEventCount end
 
     -- Buff
@@ -556,6 +582,7 @@ local function GetNextSpell()
     local trinketProc = GetTrinketProcRemain()
     local heroBuff = HeroDuration()
     local moltenArmorBuff = GetMyBuff(B.MoltenArmor)
+    if LiuyueChrono.Preparation and LiuyueChrono.Preparation:OtherArmor(false) then moltenArmorBuff=math.huge end
     -- 【11-01·用户拍板】加智力/做宝石改玩家手动，不再自动推荐（原 arcaneBuff 四buff查询一并删除省每帧扫描）
     local icyVeinsBuff = GetMyBuff(B.IcyVeins)
     local frostboltCT = GetFrostboltCastTime()
@@ -568,7 +595,7 @@ local function GetNextSpell()
             return S.SummonWaterEl
         end
         -- 补熔岩护甲
-        if moltenArmorBuff <= 300 and LearnedFrostSpell(S.MoltenArmor) then
+        if moltenArmorBuff < 300 and LearnedFrostSpell(S.MoltenArmor) then
             return S.MoltenArmor
         end
         -- 唤醒（蓝量低于阈值回蓝）
@@ -616,7 +643,8 @@ local function GetNextSpell()
     if wave and wave.snowOffer and GetTime()-wave.snowOffer<2 and SpellIsTargeting and SpellIsTargeting() then
         return -761
     end
-    local aoeCount = wave and (LiuyueChrono:IsForceSingle() and 0 or wave.n) or GetAOECount()
+    local rangedPack=not wave and LiuyueChrono.FrostResolveVariant()=="ranged" and LiuyueChrono._frostVariant and LiuyueChrono._frostVariant:RangedPack()
+    local aoeCount = LiuyueChrono:IsForceSingle() and 0 or wave and wave.n or rangedPack and rangedPack.n or GetAOECount()
     local dense = isMeleeIce and aoeCount >= 3 and not (wave and wave.unsafe)
     local pair = wave and aoeCount == 2 and wave.pair and not wave.unsafe
     local near = FrostNear()
@@ -627,6 +655,30 @@ local function GetNextSpell()
     -- 读条和引导由客户端保护，走位时暂留吹环。未学、禁用或缺蓝时回到常规循环。
     local moving = (IsPlayerMoving and IsPlayerMoving()) or (GetUnitSpeed and GetUnitSpeed("player") or 0)>0
     if heroBuff~=0 then heroSeen=true end
+    -- 镜像和急冷合并宏共用同一许可。只认本人当前嗜血/英勇，疲劳不触发。
+    if mirrorImageCD>CastWindow then mirrorOffer=nil end
+    local function mirrorReady(hold)
+        if not canBurst or not inCombat or not LiuyueChrono:GetSpecConfig("autoMirror")
+            or LiuyueChrono:GetSpecConfig("enableAutoBurst")==false or not APL:IsTargetBossUnit()
+            or (wave and wave.unsafe) or (rangedPack and rangedPack.unsafe)
+            or mirrorImageCD>CastWindow or not LearnedFrostSpell(S.MirrorImage)
+            or (IsUsableSpell and IsUsableSpell(S.MirrorImage)==false)
+            or (LiuyueChrono.RotationSkills and LiuyueChrono.RotationSkills.Allowed
+                and not LiuyueChrono.RotationSkills.Allowed("frost_mage",S.MirrorImage)) then return false end
+        -- 收尾已交深结，双层且没有瞬发可接时，不必为下一轮碎冰错过镜像。
+        local finishPair=(deathDump or lowBoss) and fingers>=2 and deepFreezeCD>CastWindow
+        if (fingers>0 and not finishPair) or fireballProc~=0 or (GCD or 0)>CastWindow
+            or Util.CastingRemain()>CastWindow then return false end
+        local timing=tonumber(LiuyueChrono:GetSpecConfig("mirrorTiming")) or 1
+        if timing~=3 and heroBuff==0 and not deathDump and not lowBoss then
+            if hold or (timing==2 and not heroSeen and combatTime<10) then return false end
+            if trinketProc==0 and icyVeinsBuff==0 and not (timing==2 and combatTime>=10) then return false end
+        end
+        local now=GetTime()
+        if mirrorCastAt and now-mirrorCastAt<2 then return false end
+        if not mirrorOffer or now-mirrorOffer>=4 then mirrorOffer=now end
+        return now-mirrorOffer<=.75
+    end
     local snowWindow = moroesSnow and not wave.unsafe and BlizzardReady()
     if snowWindow and not moving and not (SpellIsTargeting and SpellIsTargeting()) then
         -- 暴风雪占用输出技能的优先级。保留原有装备开关，只在引导之间检查非公共冷却动作。
@@ -637,13 +689,19 @@ local function GetNextSpell()
             end
             if seat then return seat end
         end
+        if mirrorReady(false) then return S.MirrorImage end
         return S.Blizzard
     end
     local useCone = not snowWindow and LiuyueChrono:GetSpecConfig("useConeOfCold") and not (wave and wave.unsafe)
     local useFrostNova = not snowWindow and LiuyueChrono:GetSpecConfig("useFrostNova") and not (wave and wave.unsafe)
-    local coneReady = useCone and near and coneCD <= CastWindow and LearnedFrostSpell(S.ConeOfCold)
+    if rangedPack then
+        local permit=not rangedPack.unsafe and not LiuyueChrono:IsForceSingle()
+        useCone=useCone and permit and rangedPack.cone
+        useFrostNova=useFrostNova and permit and rangedPack.ring
+    end
+    local coneReady = useCone and (rangedPack or near) and coneCD <= CastWindow and LearnedFrostSpell(S.ConeOfCold)
     if coneReady and IsUsableSpell and not IsUsableSpell(coneReady) then coneReady=false end
-    local novaAvailable = useFrostNova and (near or dense or pair) and novaCD <= CastWindow
+    local novaAvailable = useFrostNova and (rangedPack or near or dense or pair) and novaCD <= CastWindow
         and LearnedFrostSpell(S.FrostNova)
     if novaAvailable and IsUsableSpell and not IsUsableSpell(novaAvailable) then novaAvailable=false end
     local novaReady = novaAvailable and (not wave or wave.stable)
@@ -659,9 +717,11 @@ local function GetNextSpell()
     local reading = false
     if casting then
         local name,_,_,_,_,_,_,_,id = UnitCastingInfo("player")
-        reading = id==frostbolt or (name~=nil and name==Util.SpellName(frostbolt))
+        reading = (id==frostbolt or (name~=nil and name==Util.SpellName(frostbolt)))
+            and (not boltStartGUID or boltStartGUID==UnitGUID("target"))
     end
-    local recent = lastBoltAt and GetTime()-lastBoltAt<=CastWindow and lastBoltGUID==UnitGUID("target")
+    local recent = not casting and lastFrostCast==S.Frostbolt and lastBoltAt
+        and GetTime()-lastBoltAt<=math.min(.35,math.max(.12,CastWindow)) and lastBoltGUID==UnitGUID("target")
     local fast = dense or (isMeleeIce and (pair or aoeCount>=2) and moving)
     if fireballProc~=0 and not LearnedFrostSpell(S.Frostfire) then fireballProc=0 end
     local fbProcActive = fireballProc~=0
@@ -673,9 +733,8 @@ local function GetNextSpell()
     else
         last,rescue = fingers==1 and (reading or recent), fingers>0 and moving
     end
-    -- 急速段保留单层快速深结，双层仍按正常单体起手。弹道期间用成功数兜底。
-    local highHasteDF = frostboltCT<DF_RELAX_CAST_CT and fingers==1
-        and (reading or (not casting and frostboltPadCount>=1))
+    -- 急速段可提前排深结，但必须确实正在读同目标的下一发寒冰箭。
+    local highHasteDF = frostboltCT<DF_RELAX_CAST_CT and fingers==1 and reading and frostboltPadCount>=1
     local coneCastGate = dense or pair or (heroBuff==0 and frostboltCT>(aoeCount==2 and 1.2 or 1.4))
     local hasteWeave = not coneCastGate and wave and wave.weave and near and aoeCount==1
         and isBoss and APL:IsTargetBossUnit() and frostboltCT>=1
@@ -699,7 +758,7 @@ local function GetNextSpell()
         deepFreezeLatch=true
         return S.DeepFreeze
     end
-    if fbProcActive and (fbUrgent or (not dense and (last or rescue or moving or (fingers==0 and recent)))) then
+    if fbProcActive and (fbUrgent or deathDump or (not dense and (last or rescue or moving or (fingers==0 and recent)))) then
         return S.Frostfire
     end
     if not dense and (last or rescue) then
@@ -723,6 +782,10 @@ local function GetNextSpell()
             return S.IceLance
         end
     end
+    -- 单体先完成两箭和瞬发；没有可接瞬发时照常推进，群攻和收尾不等。
+    local shatterBusy=not fast and aoeCount<2 and fingers>0 and not moving and not deathDump
+        and (fbProcActive or deepFreezeCD<=CastWindow)
+    if shatterBusy and not last and not rescue then return frostbolt end
     -- 冰法自行检查手套，保持原冷却计划，避免通用装备入口抢先返回。
     if canBurst and aux and aux.CheckGloves then
         local seat=aux:CheckGloves()
@@ -791,34 +854,15 @@ local function GetNextSpell()
     local normalReset = veinsSpent and (dfSpent or (deepFreezeCD == 999 and waveSpent))
     local finishReset = deathDump and (dfSpent or waveSpent or
         (autoIcyVeins and veinsSpent and icyVeinsBuff == 0))
-    if autoColdSnap and canBurst and coldSnapCD <= CastWindow and (normalReset or finishReset)
+    if autoColdSnap and canBurst and fingers==0 and not fbProcActive and coldSnapCD <= CastWindow and (normalReset or finishReset)
         and not (FV and FV:WaitForWave(not deathDump and dense and wave.resetWave and combatTime <= 25
             and (coneReady or novaAvailable))) then
         deepFreezeLatch = false
-        -- 【10-21】小怪不开镜像：目标非Boss本体(Boss战内add波/切小怪)不召镜像，合并宏退化为只开急速冷却。
-        --   镜像吃法强快照是爆发资源，交在小怪身上浪费快照窗口；对齐平衡德自然之力/盗贼破甲的 IsTargetBossUnit 口径。
-        -- 【10-21】镜像等法强窗口：饰品触发/冰脉爆发窗才召(删35s兜底)，斩杀期(targetHP<15%)兜底防临结束憋死。
-        if LiuyueChrono:GetSpecConfig("autoMirror") and mirrorImageCD <= CastWindow
-            and LearnedFrostSpell(S.MirrorImage) and APL:IsTargetBossUnit()
-            and (deathDump or trinketProc ~= 0 or icyVeinsBuff ~= 0
-                or lowBoss) then
-            return S.ColdSnapMirrorMacro
-        end
+        if mirrorReady(holdFirst) then return S.ColdSnapMirrorMacro end
         return S.ColdSnap
     end
 
-    -- 镜像独立席位（08-21 攻略）：镜像自身CD 2分钟，不能死等急速冷却的
-    -- 8分钟——CD就绪且有法强窗口（饰品触发/冰冷血脉中）立即推召唤吃快照；
-    -- 【10-21】删「战斗超35s」兜底、改 Boss血<15% 斩杀期兜底(用户定案：镜像必须吃窗口)。避开寒冰指1层消耗窗口
-    -- （09-03 fofStacks~=1：1层残计时被GCD打断最易吞括号故拦截，
-    --  0层/2层放行——2层满指开镜像进爆发期正好DF消耗）和火球!瞬发
-    -- 【10-21】小怪不开镜像：独立席位同加目标Boss本体门控(小怪/add波不召，等切回本体再吃快照)。
-    if not holdFirst and LiuyueChrono:GetSpecConfig("autoMirror") and canBurst and mirrorImageCD <= CastWindow
-        and LearnedFrostSpell(S.MirrorImage) and APL:IsTargetBossUnit()
-        and (deathDump or (fingers ~= 1 and fireballProc == 0 and (trinketProc ~= 0 or icyVeinsBuff ~= 0
-            or lowBoss))) then
-        return S.MirrorImage
-    end
+    if mirrorReady(holdFirst) then return S.MirrorImage end
 
     -- 有效首领窗口内，按种族和玩家配置单独安排。
     if canBurst and targetHPPercent>0 and racialID and (fingers~=1 or deathDump)
@@ -871,7 +915,13 @@ local function GetNextSpell()
         and not (fingers>0 and deepFreezeCD<2) and fireballProc==0
         and not (remaining and remaining>0 and remaining<3)
         and castLeft<=CastWindow
-    if (manualAOE or smartSnow) and not moving and not (wave and wave.unsafe)
+    if rangedPack and not manualAOE and not LiuyueChrono:IsForceSingle() and rangedPack.snow and aoeCount>=3
+        and not coneReady and not novaReady and not fbProcActive and castLeft<=CastWindow
+        and not (remaining and remaining>0 and remaining<3)
+        and LiuyueChrono:GetSpecConfig("smartAOE")~=false and LiuyueChrono:GetSpecConfig("smartBlizzard")~=false then
+        smartSnow=true
+    end
+    if (manualAOE or smartSnow) and not moving and not (wave and wave.unsafe or rangedPack and rangedPack.snowUnsafe)
         and not (SpellIsTargeting and SpellIsTargeting())
         and not (deepFreezeCD <= CastWindow and fingers > 0)
         and not (fast and (coneReady or novaAvailable))
@@ -1131,6 +1181,7 @@ LiuyueChrono:RegisterRotation("frost_mage", {
             autoIcyVeins = true,
             autoColdSnap = true,
             autoMirror = true,
+            mirrorTiming = 1,
             autoBurst = true,
             useFrostNova = true,
             smartBlizzard = true,
@@ -1158,8 +1209,8 @@ LiuyueChrono:RegisterRotation("frost_mage", {
                 order = 1,
             },
             smartBlizzard = {
-                type = "toggle", order = 9.1, name = "P7 智能暴风雪",
-                desc = "莫罗斯嗜血或英勇期间，近战冰和远程冰连续下暴风雪，结束后恢复正常优先级。常规群攻时，近战冰在莫罗斯、玛瑟里顿、夜之魇和邪蹄战中等至少三个有效目标聚稳，先吹风、冰环再下雪。社区版仅提示，请自行选择落点施法。",
+                type = "toggle", order = 9.1, name = "智能暴风雪",
+                desc = "莫罗斯嗜血或英勇期间，近战冰和远程冰连续下暴风雪，结束后恢复正常优先级。远程冰识别40码内至少三个聚集的交战目标，避开被控单位。常规群攻时，近战冰在莫罗斯、玛瑟里顿、夜之魇和邪蹄战中等至少三个有效目标聚稳，先吹风、冰环再下雪。社区版仅提示，请自行选择落点施法。",
                 get = function() return LiuyueChrono:GetSpecConfig("smartBlizzard") ~= false end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("smartBlizzard", v) end,
             },
@@ -1185,10 +1236,16 @@ LiuyueChrono:RegisterRotation("frost_mage", {
                 get = function() return LiuyueChrono:GetSpecConfig("autoColdSnap") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("autoColdSnap", v) end,
             },
+            mirrorTiming = {
+                type="select", values={"智能","优先嗜血","卡冷却"}, name="镜像时机", order=4.1,
+                desc="智能跟随实际嗜血、英勇、冰脉或饰品触发，临近击杀保底。优先嗜血最多等开场 10 秒。卡冷却仍遵守镜像与爆发开关。",
+                get=function() return tonumber(LiuyueChrono:GetSpecConfig("mirrorTiming")) or 1 end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("mirrorTiming",v) end,
+            },
             autoMirror = {
                 type = "toggle",
                 name = "自动镜像",
-                desc = "急速冷却时一并开镜像（合并宏，急速冷却不占GCD）。镜像吃法强快照：仅在饰品触发/冰冷血脉中才召，Boss血<15%斩杀期不再憋兜底；关闭则只开急速冷却；仅Boss本体目标召唤（Boss战内打小怪/add不召，合并宏退化为只开急速冷却）",
+                desc = "仅对首领本体使用，避开碎冰连招和引导。关闭后急速冷却也不附带镜像。",
                 order = 4,
                 get = function() return LiuyueChrono:GetSpecConfig("autoMirror") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("autoMirror", v) end,

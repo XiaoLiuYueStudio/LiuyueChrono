@@ -9,7 +9,7 @@ def build():
     run('tools/build.py')
     dist=root/'dist'
     return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in dist.iterdir()
-            if p.name.endswith('-1.2.4.zip') or p.name=='SHA256SUMS'}
+            if p.name.endswith('-1.2.5.zip') or p.name=='SHA256SUMS'}
 first=build()
 assert len(first)==4 and first==build()
 print("PASS repeatable build")

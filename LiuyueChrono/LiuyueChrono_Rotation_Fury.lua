@@ -335,7 +335,11 @@ local function GetNextSpell()
         end
     end
 
-    if bz<=win and LiuyueChrono:GetSpecConfig("raidFear")~=false and Util.HasFear() and IsSpellKnown(S.BerserkerRage) then return S.BerserkerRage end
+    -- 解控统一由 RaidMechanics 处理，强化天赋的回怒用途需要单独选择。
+    if bz<=win and inMeleeRange and rage<20 and LiuyueChrono:GetSpecConfig("ragePurpose")==2
+        and LiuyueChrono:GetSpecConfig("warriorBreak")~=false and IsSpellKnown(S.BerserkerRage)
+        and (IsSpellKnown(20500) or IsSpellKnown(20501))
+        and (not IsUsableSpell or IsUsableSpell(S.BerserkerRage)) then return S.BerserkerRage end
     -- 临时缺怒时先补怒。已有核心技所需怒气时，不让血性狂暴挡住第一刀。
     if br<=win and rage<(intoCleaveMode and RAGE.Whirlwind or RAGE.Bloodthirst)
         and IsSpellKnown(S.Bloodrage) then return S.Bloodrage end

@@ -161,7 +161,7 @@ local function RefreshConfig()
 
     v07.BaitMode = f01("bmBaitMode") or "cursor"
     v07.TrapMode = f01("bmTrapMode") or "cursor"
-    v07.VolleyMode = f01("bmVolleyMode") or "hover"
+    v07.VolleyMode = Hunter.VolleyMode()
     v07.SmartWait = f03("bmSmartWait", true)
     v07.Finish = f03("bmFinish", true)
     v07.Danger = f03("bmDanger", true)
@@ -176,6 +176,7 @@ local function RefreshConfig()
     v07.AllowHasteOverlap = f03("allowHasteOverlapBloodlust", false)
     v07.HasteFinalWindow = f04("hasteFinalWindow", 25, 10, 60)
     v07.SmartHawkSnapshot = f03("smartHawkSnapshot", true)
+    v07.HawkLead = f04("bmHawkLead", 0, 0, 5)
     v07.HawkUpgradePct = f04("hawkSnapshotUpgradePct", 8, 2, 30)
     v07.AutoTrinkets = f03("autoFirstBurst", true)
     v07.AutoEngineeringGlove = f03("autoEngineeringGlove", true)
@@ -870,7 +871,7 @@ local function f48(now)
 end
 
 local function f49()
-    return f3e() + 0.12
+    return math.max(f3e() + 0.12, (v07.HawkLead or 0) - f3a())
 end
 
 local function f4a()
@@ -1912,80 +1913,8 @@ function BMPlan.Porcupine(now, gcd, bossFight, ttd, confident, blocked, allowCoo
     end
 end
 
--- 只统计实际交战的同群单位。三目标用多重，四目标起才考虑乱射。
--- 部件战补计姓名板漏掉的首领部件。场景内的碎石、星体、地狱火等不抬高计数。
-local packNames = {
-    [649] = "莫加尔大王 盲眼先知 克洛什·火拳 召唤者沃尔姆 疯狂的基戈尔",
-    [650] = "屠龙者格鲁尔 格鲁尔",
-    [651] = "玛瑟里顿 地狱火导魔者 深渊燃魔",
-    [652] = "猎手阿图门 午夜",
-    [653] = "莫罗斯 吉拉·拜瑞巴克女伯爵 卡翠欧娜·沃宁迪女伯爵 克里斯宾·费伦斯伯爵 拉弗·德鲁格尔男爵 杜萝希·米尔斯迪普女伯爵 罗宾·达尼斯伯爵",
-    [654] = "贞节圣女",
-    [655] = "歌剧院 大灰狼 罗密欧 朱丽叶 多萝茜 铁皮人 稻草人 胆小的狮子 托托 巫婆",
-    [656] = "馆长 星界光芒",
-    [657] = "特雷斯坦·邪蹄 恶魔小鬼 基尔里克",
-    [658] = "埃兰之影 被召唤的元素 水元素",
-    [659] = "虚空幽龙",
-    [661] = "玛克扎尔王子",
-    [662] = "无法安息的骷髅",
-    [3762] = "特里斯·黯血王子",
-    [747] = "XT-002拆解者 XS-013废料机器人 生命火花",
-    [748] = "钢铁议会 断钢者 符文大师莫尔基姆 符文大师莫尔格姆 唤雷者布隆迪尔",
-    [750] = "欧尔莉亚 圣所警卫 群居护卫者",
-    [753] = "弗蕾亚 爆炸鞭笞者 迅疾鞭笞者 风暴鞭笞者 古代水之精魂",
-    [755] = "维扎克斯将军 萨隆邪铁畸体",
-    [757] = "观察者奥尔加隆",
-}
-local parts = {
-    [749] = {"科隆加恩", "左臂", "右臂"},
-    [754] = {"巨兽二型", "VX-001", "空中指挥单位"},
-}
-local sceneOf, sceneBoss = {["夜之魇"]=662, ["Prince Tenris Mirkblood"]=3762}, {[662]="夜之魇", [754]="米米尔隆"}
-for id, names in pairs(packNames) do
-    local group = {}
-    for name in names:gmatch("%S+") do
-        sceneBoss[id] = sceneBoss[id] or name
-        group[name] = true
-        -- 水元素等通用怪名只在已确认的遭遇中生效。
-        if name ~= "水元素" and name ~= "被召唤的元素" and name ~= "午夜" then sceneOf[name] = id end
-    end
-    packNames[id] = group
-end
-for id, names in pairs(parts) do
-    sceneBoss[id] = sceneBoss[id] or names[1]
-    for _, name in ipairs(names) do sceneOf[name] = id end
-end
-
-function BMPlan.Scene()
-    if not LiuyueChrono:GetConfig("bossStratsEnabled") then return end
-    local id, name = LiuyueChrono.currentEncounterID or 0, UnitName("target")
-    if id >= 100000 then id = id - 100000 end
-    if id == 0 then id = sceneOf[name] end
-    if not sceneBoss[id] then return end
-    local off = LiuyueChrono:GetConfig("disabledBosses")
-    if off and (off[id] or off[id + 100000] or off[name] or off[sceneBoss[id]]) then return end
-    return id, packNames[id]
-end
-
--- 只按已发生的控制和读条避开无效爆发，不按固定秒表猜阶段。
-function BMPlan.ControlWindow(scene)
-    if scene == 650 then
-        local cast = UnitCastingInfo("target")
-        return cast == "大地冲击" or cast == "碎裂"
-            or CS:GetDebuff("player", 33525, "HARMFUL") ~= 0
-            or CS:GetDebuff("player", 39187, "HARMFUL") ~= 0
-            or CS:GetDebuff("player", 33572, "HARMFUL") ~= 0
-            or CS:GetDebuff("player", 33652, "HARMFUL") ~= 0
-    elseif scene == 654 then
-        return UnitCastingInfo("target") == "忏悔" or CS:GetDebuff("player", 29511, "HARMFUL") ~= 0
-    elseif scene == 653 then
-        return UnitName("target") == "莫罗斯" and CS:GetBuff("target", 29448, "HELPFUL") ~= 0
-    elseif scene == 658 then
-        local cast = UnitCastingInfo("target")
-        return cast == "魔爆术" or cast == "奥术爆炸"
-    end
-    return false
-end
+BMPlan.Scene = Hunter.Scene
+BMPlan.ControlWindow = Hunter.ControlWindow
 
 function BMPlan.SnapshotWindow(now)
     if not v07.AutoBossBurst or not v07.P7Snapshot or v07.FirstBurstMode ~= 2
@@ -1997,37 +1926,7 @@ end
 
 -- 地面技能、读条保护和稳固让位。
 do
-    local blockedCursor = {["科隆加恩"]=true, ["左臂"]=true, ["右臂"]=true}
-    local dangerNames = {["烈焰喷射"]=true, ["大地震颤"]=true, ["震耳咆哮"]=true, ["恐怖咆哮"]=true}
-    local casters = {"target","focus","boss1","boss2","boss3","boss4","boss5"}
-    function BMPlan.Danger(now)
-        if not v07.Danger or not UnitCastingInfo or not LiuyueChrono:GetConfig("bossStratsEnabled") then return 999 end
-        if not BMPlan.dangerAt or now >= BMPlan.dangerAt then
-            local off = LiuyueChrono:GetConfig("disabledBosses")
-            local id = LiuyueChrono.currentEncounterID or 0
-            if id >= 100000 then id = id - 100000 end
-            if off and (off[id] or off[id + 100000] or off[sceneBoss[id]] or off[UnitName("target")]) then return 999 end
-            local earliest = now + 999
-            for _, unit in ipairs(casters) do
-                if UnitExists(unit) and UnitCanAttack("player", unit) then
-                    local name, _, _, _, finish = UnitCastingInfo(unit)
-                    if dangerNames[name] and not (off and off[UnitName(unit)]) and type(finish) == "number" and finish > now * 1000 then
-                        earliest = math.min(earliest, finish / 1000)
-                    end
-                end
-            end
-            BMPlan.dangerAt, BMPlan.dangerEnd = now + 0.1, earliest
-        end
-        return BMPlan.dangerEnd - now
-    end
-
-    function BMPlan.GroundOK(mode, scene, pack)
-        if mode == "off" then return false end
-        if mode == "manual" then return true end
-        if scene == 749 and blockedCursor[UnitName("mouseover")] then return false end
-        if mode ~= "hover" then return true end
-        return Hunter.SafeHover(pack)
-    end
+    BMPlan.GroundOK = Hunter.GroundOK
 
     function BMPlan.GroundSeat(id)
         if id == v08.Porcupine and v07.BaitMode == "manual" then return SEAT.ManualBait end
@@ -2140,26 +2039,13 @@ do
     Hunter.MisdirectionAction=BMPlan.Misdirect
 end
 
-function BMPlan.Count(scene, limit, pack)
-    local apl = LiuyueChrono.APL
-    if parts[scene] and apl.CountNamedUnits then
-        local now = GetTime()
-        if scene ~= BMPlan.partScene or not BMPlan.nextPartScan or now >= BMPlan.nextPartScan then
-            BMPlan.partScene, BMPlan.nextPartScan = scene, now + 0.15
-            BMPlan.partCount = apl:CountNamedUnits(parts[scene]) or 0
-        end
-        local n = BMPlan.partCount
-        if scene == 749 then return math.min(3, n) end
-        if n >= 2 then return math.min(3, n) end
-    end
-    return Hunter.RangedCount(limit, pack)
-end
+BMPlan.Count = Hunter.Count
 
 function BMPlan.ChannelMaintenance(scene, now, count, gcd, moving, aoMode, pack, serpentDue, hawkReady)
     -- 邪蹄、莫罗斯长时间密集波次。只在两次引导之间维护首领，不切目标、不打断引导。
-    if (scene == 657 or scene == 653) and count and count >= Hunter.VolleyMinTargets
+    if (scene == 657 or scene == 653) and count and count >= Hunter.VolleyLimit()
         and BMPlan.volleyAt and now - BMPlan.volleyAt < 10
-        and UnitName("target") == sceneBoss[scene] then
+        and UnitName("target") == Hunter.SceneBoss[scene] then
         if serpentDue then return v08.SerpentSting end
         if hawkReady and #v20.hawks == 2 and f47(now) <= gcd + 6 + f49()
             and Hunter.CanVolley(gcd, v06, moving, aoMode, count, pack, v07.VolleyMode) then
@@ -2169,7 +2055,7 @@ function BMPlan.ChannelMaintenance(scene, now, count, gcd, moving, aoMode, pack,
 end
 
 function BMPlan.Volley(gcd, moving, mode, count, pack, now, baitBlocked)
-    if moving or mode == "single" or not count or count < Hunter.VolleyMinTargets then return false end
+    if moving or mode == "single" or not count or count < Hunter.VolleyLimit() then return false end
     -- 不为一次新引导错过豪猪或双鹰续期。已经开始的乱射仍由入口保护。
     if not baitBlocked and v07.AutoPorcupine and BMPlan.Known(v08.Porcupine, "豪猪诱饵") then
         local cd = BMPlan.BaitCooldown(gcd)
@@ -2191,6 +2077,13 @@ end
 -- ============================================================
 function BMPlan.Aspect(now, inCombat, mana, dragonhawkRemaining, viperRemaining, gcd)
     local deferAspect = false
+    if not inCombat and v07.SmartAspect then
+        local hold,action=Hunter.RestAspect(mana,viperRemaining>0,gcd,v06)
+        if hold then
+            if v2d.mode~="normal" or v2d.pendingDance then f66() end
+            return action
+        end
+    end
     if not inCombat and v07.SmartAspect and dragonhawkRemaining <= 0 and not f68(mana) then
         local pull = LiuyueChrono.Prepull
         if pull and pull:Active() then
@@ -2202,6 +2095,13 @@ function BMPlan.Aspect(now, inCombat, mana, dragonhawkRemaining, viperRemaining,
             if v2d.mode == "returning" and v2d.reason == "normal" then f66() end
             if v2d.mode == "normal" then deferAspect = true end
         end
+    end
+    if not inCombat then
+        v21.usedThisCombat=false
+        BMPlan.firstDirectShotDone=false
+        f84(mana,now,false)
+        if v2d.mode~="normal" or v2d.pendingDance then f66() end
+        return
     end
     return AspectStateMachine(now, inCombat, mana, dragonhawkRemaining, viperRemaining, deferAspect)
 end
@@ -2266,12 +2166,12 @@ local function Rotation()
 
     local targetTTD, ttdConfident = f20()
     local petCost=inCombat and petState=="dead" and math.max(10,Util.CastTime(v08.RevivePet)+5) or 5
-    if not aspectWrapMode and (not inCombat or not ttdConfident or targetTTD>=petCost) then
+    if stance ~= "manual" and not aspectWrapMode and (not inCombat or not ttdConfident or targetTTD>=petCost) then
         local petAction = v11.Action(petState, inCombat, moving, gcd)
         if petAction then return petAction end
     end
     local mendLater
-    if not aspectWrapMode and petState == "alive" then
+    if stance ~= "manual" and not aspectWrapMode and petState == "alive" then
         local petHP = f14("pet")
         local mendRemaining = f11("pet", v08.MendPet)
         local soft = f04("bmMendSpare", 65, 0, 90)
@@ -2316,9 +2216,9 @@ local function Rotation()
     local multiRank = not cleaveBlocked and Hunter.MultiRank("beast_mastery")
     local count
     if inCombat and not cleaveBlocked and (aoMode == "aoe" or (aoMode == "smart" and smartAOE)) then
-        local volley = LiuyueChrono:GetSpecConfig("autoVolley") == true
+        local volley = v07.VolleyMode ~= "off"
         if multiRank or volley then
-            count = BMPlan.Count(scene, math.max(aoeThreshold, volley and Hunter.VolleyMinTargets or 3), pack)
+            count = BMPlan.Count(scene, math.max(aoeThreshold, volley and Hunter.VolleyLimit() or 3), pack)
         end
     end
     local inAOE = aoMode == "aoe" or (count and count >= aoeThreshold)
@@ -2358,7 +2258,7 @@ local function Rotation()
     local hawkRawCD = f06(v08.HawkShot)
     local hawkCD = f07(v08.HawkShot, gcd)
     local hawkReady = f0e(v08.HawkShot, hawkCD) and BMPlan.Known(v08.HawkShot, "雄鹰射击")
-    local danger = BMPlan.Danger(now)
+    local danger = v07.Danger and Hunter.Danger(now) or 999
     if not inCombat then
         local pull = LiuyueChrono.Prepull
         if pull and pull:Active() then
@@ -2453,7 +2353,7 @@ local function Rotation()
         return f7e(BMPlan.GroundSeat(v08.ExplosiveTrapLauncher))
     end
     if f4b(hawkReady, gcd) or f4d(hawkReady) then return f7e(v08.HawkShot) end
-    local execute = Hunter.SecondaryKill(gcd, v06)
+    local execute = LiuyueChrono.RotationSkills.Allowed("beast_mastery", v08.KillShot) and Hunter.SecondaryKill(gcd, v06)
     if execute then return f7e(execute) end
     -- 目标选择已检查冷却和距离。没有施法回执（目标变更、视线等）时也要让出输出。
     local md = autoMisdirection and (f01("hunterMDTiming") or 2)==2 and BMPlan.Misdirect(gcd)
@@ -2875,7 +2775,7 @@ local BM_ACTIONS = {
     {v08.HunterMark, "macro", "/cast 猎人印记"},
     -- 守护
     {v08.Dragonhawk, "macro", "/cast 龙鹰守护"},
-    {v08.Viper, "macro", "/startattack\n/cast 蝰蛇守护"},
+    {v08.Viper, "macro", "/startattack [combat]\n/cast 蝰蛇守护"},
     -- 宠物
     {v08.MendPet, "macro", "/cast 治疗宠物"},
     {v08.RevivePet, "macro", "/cast 复活宠物"},
@@ -2994,7 +2894,7 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
 
             hOutput = { type = "header", name = "— 输出开关 —", order = 10 },
             autoHunterMark = { type = "toggle", name = "自动猎人印记", desc = "Boss战自动补猎人印记（受 markMinTTD 门控）", order = 11, get = cfgGet("autoHunterMark", true), set = cfgSet("autoHunterMark") },
-            autoVolley = Hunter.VolleyOption(90, "三个有效目标优先多重射击。四个及以上站定时按乱射落点设置施放，默认要求鼠标指向同群交战敌人。单体键禁用。"),
+
             autoMultiShot = { type = "toggle", name = "自动多重射击", desc = "按远程有效目标选择多重。橙弓单体和强制单体档不使用。", order = 12, get = cfgGet("autoMultiShot", true), set = cfgSet("autoMultiShot") },
             autoArcaneShot = { type = "toggle", name = "自动奥术射击", desc = "奥术射击填充（走位/无橙弓兜底）", order = 13, get = cfgGet("autoArcaneShot", true), set = cfgSet("autoArcaneShot") },
             autoTrap = { type = "toggle", name = "自动爆炸陷阱", desc = "小怪也可使用爆炸陷阱，萨隆邪铁炸弹仅在允许爆发时附带", order = 14, get = cfgGet("autoTrap", true), set = cfgSet("autoTrap") },
@@ -3071,15 +2971,14 @@ LiuyueChrono:RegisterRotation("beast_mastery", {
             autoBite = { type = "toggle", name = "撕咬自动管理", desc = "优先叠满巨兽之力。三层时若集中值和续层时间充足，允许多打一次普通撕咬。仅管理会两种撕咬的宠物，手动姿态不干预。", order = 121, get = cfgGet("autoBite", true), set = cfgSet("autoBite") },
             autoMisdirection = { type = "toggle", name = "自动误导", desc = "按误导目标设置施放。选坦克或指定队员时保留当前焦点。", order = 122, get = cfgGet("autoMisdirection", true), set = cfgSet("autoMisdirection") },
             orangeBowManual = { type = "toggle", name = "橙弓P5手动", desc = "有橙弓时站桩单体不打奥术（P5分支）", order = 123, get = cfgGet("orangeBowManual", false), set = cfgSet("orangeBowManual") },
-            smartAOE = { type = "toggle", name = "智能AOE", desc = "根据同群交战目标和首领部件计数判断群攻。三目标优先多重，四个及以上才考虑乱射。", order = 124, get = cfgGet("smartAOE", true), set = cfgSet("smartAOE") },
-            aoeThreshold = { type = "range", name = "AOE敌人数阈值", desc = "智能群攻的最低有效目标数。调高会延后群攻，调低不会让乱射提前到四目标以下。", min = 2, max = 10, step = 1, order = 125, get = cfgGet("aoeThreshold", 2), set = cfgSet("aoeThreshold") },
+            smartAOE = { type = "toggle", name = "智能AOE", desc = "根据同群交战目标和首领部件计数判断群攻。默认三目标优先多重，达到乱射最低目标数后考虑乱射。", order = 124, get = cfgGet("smartAOE", true), set = cfgSet("smartAOE") },
+            aoeThreshold = { type = "range", name = "AOE敌人数阈值", desc = "智能群攻的最低有效目标数。调高会延后群攻，乱射还需达到独立设置的最低目标数。", min = 2, max = 10, step = 1, order = 125, get = cfgGet("aoeThreshold", 2), set = cfgSet("aoeThreshold") },
             bmTimingHeader = { type = "header", name = "— 循环时机与地面技能 —", order = 126 },
             bmSmartWait = { type = "toggle", name = "稳固让位", desc = "为即将就绪的杀戮射击、爆炸陷阱和豪猪留出时间。玛克扎尔王子进入斩杀期后，若能多命中一发杀戮射击则优先打出。关闭后仍保留豪猪基础续放保护。", order = 127, get = cfgGet("bmSmartWait", true), set = cfgSet("bmSmartWait") },
             bmDanger = { type = "toggle", name = "危险读条预判", desc = "首领策略开启时，预判烈焰喷射、大地震颤等机制，避免新读稳固或乱射。已开始的引导不中断。", order = 128, get = cfgGet("bmDanger", true), set = cfgSet("bmDanger") },
             bmFinish = { type = "toggle", name = "首领收尾爆发", desc = "可靠预计首领剩余 2 至 20 秒时，允许提前释放已开启的爆发和饰品。仍遵守总开关、技能开关和机制限制。", order = 129, get = cfgGet("bmFinish", true), set = cfgSet("bmFinish") },
             bmBaitMode = GroundOption("bmBaitMode", "豪猪诱饵落点", 130, "cursor"),
             bmTrapMode = GroundOption("bmTrapMode", "爆炸陷阱落点", 131, "cursor"),
-            bmVolleyMode = GroundOption("bmVolleyMode", "乱射落点", 132, "hover"),
             bmMendSpare = { type = "range", name = "空档治疗宠物血量%", desc = "宠物血量低于或等于该比例时，利用输出空档补治疗。0 关闭，紧急治疗独立生效。", min = 0, max = 90, step = 5, order = 133, get = cfgGet("bmMendSpare", 65), set = cfgSet("bmMendSpare") },
             bmPetFood = { type = "toggle", name = "团本宠物小吃", desc = "仅在团队副本脱战且没有开怪倒数时，为缺少食物增益的存活宠物使用香辣猛犸小吃。会消耗背包物品。", order = 134, get = cfgGet("bmPetFood", false), set = cfgSet("bmPetFood") },
         }, "moving")

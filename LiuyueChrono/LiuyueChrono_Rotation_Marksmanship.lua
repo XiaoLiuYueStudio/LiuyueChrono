@@ -123,7 +123,7 @@ end
 -- 输出循环（通用判定见 Util 公共工具层）
 -- ============================================================
 local function GetNextSpell()
-    if Hunter.VolleyChannel() or (LiuyueChrono:GetSpecConfig("hunterGround")==2 and SpellIsTargeting and SpellIsTargeting()) then return Hunter.Wait end
+    if Hunter.VolleyChannel() or (SpellIsTargeting and SpellIsTargeting()) then return Hunter.Wait end
     local switch = Hunter.TargetAction()
     if switch then return switch end
     local inCombat = Util.InCombat()
@@ -135,15 +135,10 @@ local function GetNextSpell()
         return LiuyueChrono.RotationSkills.Allowed("marksmanship", id) and Hunter.Ready(id, gcd, win, "target")
     end
 
-    if cfg("enableAutoViper") then
-        local viper = CS:GetBuff("player", S.Viper, "HELPFUL") ~= 0
-        local mana = Util.ManaPercent()
-        if (not viper and mana <= 22 and inCombat) and Hunter.Ready(S.Viper, gcd, win) then return S.Viper end
-        if (not viper or mana >= 55 or (Hunter.HawkDue and Hunter.HawkDue(mana,inCombat))) and CS:GetBuff("player", S.DragonHawk, "HELPFUL") == 0
-            and Hunter.Ready(S.DragonHawk, gcd, win) then return S.DragonHawk end
-    end
+    local aspect=Hunter.Aspect(inCombat,gcd,win)
+    if aspect then return aspect end
     if Hunter.PetCare then
-        local pet=Hunter.PetCare(inCombat,moving)
+        local pet=Hunter.PetCare(inCombat,moving,"marksmanship")
         if pet then return pet end
     elseif not inCombat and not UnitExists("pet") and Hunter.Ready(S.PetMacro,gcd,win) then return S.PetMacro end
     if not hasTarget then return Hunter.Wait end
@@ -156,8 +151,12 @@ local function GetNextSpell()
     local mode = LiuyueChrono:GetAOEMode()
     local prepull = LiuyueChrono.Prepull
 
+    local scene, pack = Hunter.Scene()
+    local control = Hunter.ControlWindow(scene)
+    local danger = Hunter.Danger(GetTime())
+    local markMode = cfg("hunterMarkMode") or 1
     if not inCombat then
-        if mark == 0 and shot(S.HuntersMark)
+        if markMode ~= 3 and (markMode ~= 2 or (prepull and prepull:Active())) and mark == 0 and shot(S.HuntersMark)
             and (not prepull or not prepull:Active() or Hunter.PullWithin(prepull, "hunterPullMark", 6.5)) then
             return S.HuntersMark
         end
@@ -166,9 +165,9 @@ local function GetNextSpell()
                 and Hunter.MisdirectionAction(gcd, win)
             if md then return md end
             local castWindow = Hunter.PullWithin(prepull, "hunterPullSteady", 2)
-            if Hunter.PullWithin(prepull, "hunterPullTrap", 4) and not castWindow and cfg("enablePreTrap")
-                and Hunter.OfferTrap("marksmanship", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
-            if castWindow and not moving and not UnitCastingInfo("player") and shot(S.SteadyShot) then
+            if not control and mode ~= "single" and Hunter.PullWithin(prepull, "hunterPullTrap", 4) and not castWindow and cfg("enablePreTrap")
+                and Hunter.OfferTrap("marksmanship", gcd, win, scene, pack) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
+            if castWindow and Hunter.CanSteady(danger, gcd) and not moving and not UnitCastingInfo("player") and shot(S.SteadyShot) then
                 return S.SteadyShot
             end
             return Hunter.Wait
@@ -185,38 +184,49 @@ local function GetNextSpell()
     if execute then return execute end
     local md = cfg("enableMisdirection") ~= false and (Hunter.MisdirectNow or Hunter.MisdirectionAction)(gcd,win,true)
     if md then return md end
-    if isBoss and mark == 0 and Hunter.Worth(ttd, 20) and shot(S.HuntersMark) then return S.HuntersMark end
+    if markMode == 1 and isBoss and mark == 0 and Hunter.Worth(ttd, 20) and shot(S.HuntersMark) then return S.HuntersMark end
 
     local dotAllowed = Hunter.DotAllowed("target")
     local targetGUID = UnitGUID("target")
     local stingPending = targetGUID and targetGUID == lastStingTarget and GetTime() - LastSerpentStingTime <= 2
     local chimeraKnown = Hunter.Learned(S.ChimeraShot)
-    if dotAllowed and sting == 0 and not stingPending and Hunter.Worth(ttd, Hunter.StingTime and Hunter.StingTime(chimeraKnown and 5 or 8) or (chimeraKnown and 5 or 8))
-        and shot(S.SerpentSting) then return S.SerpentSting end
+    local minLife = Hunter.StingTime and Hunter.StingTime(chimeraKnown and 5 or 8) or (chimeraKnown and 5 or 8)
+    local needSting = dotAllowed and sting == 0 and Hunter.Worth(ttd, minLife)
+    if needSting and not stingPending and shot(S.SerpentSting) then return S.SerpentSting end
 
     local multiRank = Hunter.MultiRank("marksmanship")
     local multiCD = multiRank and Util.CD(multiRank, gcd) or 999
     local aimedCD = Hunter.Cooldown(S.AimedShot, gcd)
     local chimeraCD = LiuyueChrono.RotationSkills.Allowed("marksmanship", S.ChimeraShot)
         and Hunter.Cooldown(S.ChimeraShot, gcd) or 999
-    local useMulti = multiRank and mode ~= "single" and not moving and Hunter.CleaveSafe() and (mode == "aoe"
+    local multiEligible = multiRank and mode ~= "single" and not moving and Hunter.CleaveSafe()
+        and Hunter.Usable(multiRank, "多重射击", "target")
+    local useMulti = multiEligible and (mode == "aoe"
         or (trapCleaveTarget == targetGUID and GetTime() < trapCleaveUntil)
-        or Hunter.RangedCount(2) >= 2)
+        or Hunter.Count(scene, 2, pack) >= 2)
     local aimedAllowed = Hunter.AimedMode(moving, "always")
         and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.AimedShot)
-    local multiFallback = multiRank and mode ~= "single" and not moving and (not aimedAllowed or aimedCD == 999)
+    local multiFallback = multiEligible and (not aimedAllowed or aimedCD == 999)
         and not Hunter.HasLegendaryBow()
     -- -1 是无法读取到期时间，不能无限挡住已冷却的发射器。
-    local useTrap = cfg("enableAutoTrap") and trap <= gcd and GetUnitSpeed("target") == 0
+    local useTrap = not control and cfg("enableAutoTrap") and trap <= gcd and GetUnitSpeed("target") == 0
         and not Hunter.CleaveBlocked("target") and Hunter.Worth(ttd, 7)
-        and (isBoss or mode == "aoe" or (mode == "smart" and Hunter.RangedCount(2) >= 2))
+        and (isBoss or mode == "aoe" or (mode == "smart" and Hunter.Count(scene, 2, pack) >= 2))
 
     local burst = cfg("enableAutoBurst") and Hunter.BurstAllowed(isBoss, cfg("autoBurstNonBoss"), ttd, 7)
+    -- 最后一次杀戮射击单独算时间，不能被普通爆发的七秒下限吞掉。
+    if not burst and ttd and ttd >= 2.5 and ttd < 7 and hp <= 20 and cfg("enableAutoBurst")
+        and Hunter.BurstAllowed(isBoss, false, ttd, 2.5)
+        and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.Readiness)
+        and Hunter.Ready(S.Readiness, gcd, win) then
+        local remaining = Hunter.WaitCD("marksmanship", S.KillShot, gcd)
+        if remaining < 999 and remaining + gcd + 0.5 >= ttd then return S.Readiness end
+    end
     local rapidCD = Hunter.Cooldown(S.RapidFire)
     local rapidBuff = CS:GetBuff("player", S.RapidFire, "HELPFUL")
     local petAlive = UnitExists("pet") and not UnitIsDead("pet")
     if burst then
-        if (sting ~= 0 or not dotAllowed or not Hunter.Worth(ttd, 5)) and rapidCD <= win
+        if not (needSting and stingPending) and rapidCD <= win
             and rapidBuff == 0 and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.RapidFire)
             and Hunter.Ready(S.RapidFire, gcd, win) then return S.RapidFire end
         local knowsWildcall = IsSpellKnown and IsSpellKnown(S.CallOfWild, true)
@@ -231,8 +241,8 @@ local function GetNextSpell()
         local canReset = Hunter.Worth(ttd, 2) and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.Readiness)
             and Hunter.Ready(S.Readiness, gcd, win)
         if canReset and hp <= 20 and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.KillShot) then
-            local killCD = Hunter.Cooldown(S.KillShot, gcd)
-            if killCD > win and killCD < 999 then return S.Readiness end
+            local killCD = Hunter.WaitCD("marksmanship", S.KillShot, gcd)
+            if killCD > math.max(1.5, win) and killCD < 999 then return S.Readiness end
         end
         -- 斩杀重置优先。普通重置先兑现可打的杀戮命令，不等死亡宠物或手动保留的打断。
         if petAlive and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.KillCommand)
@@ -240,15 +250,15 @@ local function GetNextSpell()
             and CS:GetBuff("player", 34027, "HELPFUL") == 0 and Hunter.Ready(S.KillCommand, gcd, win) then
             return S.KillCommand
         end
-        if canReset and isBoss and rapidCD > win and rapidCD < 999
+        if canReset and isBoss and rapidCD > math.max(1.5, win) and rapidCD < 999
             and LiuyueChrono.RotationSkills.Allowed("marksmanship", S.RapidFire) then
             local fillerCD = (useMulti or multiFallback) and multiCD or (aimedAllowed and aimedCD or 999)
             -- 999 是禁用或未学。至少一个实际输出技能已经进入冷却才值得重置。
             local spent = (chimeraCD > win and chimeraCD < 999) or (fillerCD > win and fillerCD < 999)
             local canFill = (useMulti or multiFallback) and Hunter.MultiReady(multiRank, multiCD, win, moving)
-                or (not useMulti and aimedAllowed and shot(S.AimedShot))
+                or (aimedAllowed and shot(S.AimedShot))
             if spent and not canFill and (chimeraCD > win or not shot(S.ChimeraShot)) then
-                if useTrap and Hunter.OfferTrap("marksmanship", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
+                if useTrap and Hunter.OfferTrap("marksmanship", gcd, win, scene, pack) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
                 return S.Readiness
             end
         end
@@ -257,20 +267,22 @@ local function GetNextSpell()
         and Hunter.Ready(S.SilencingShot, gcd, win, "target") then return S.SilencingShot end
     if useMulti and Hunter.MultiReady(multiRank, multiCD, win, moving) then return S.MultiShot end
     if shot(S.ChimeraShot) then return S.ChimeraShot end
-    if useTrap and Hunter.OfferTrap("marksmanship", gcd, win) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
+    if useTrap and Hunter.OfferTrap("marksmanship", gcd, win, scene, pack) then return Hunter.TrapAction and Hunter.TrapAction() or S.TrapLauncher end
     if aimedAllowed and shot(S.AimedShot) then return S.AimedShot end
     if multiFallback and Hunter.MultiReady(multiRank, multiCD, win, moving) then return S.MultiShot end
     if burst and LiuyueChrono.AuxManager and LiuyueChrono.AuxManager:GlovesOK(win) then return -112 end
-    if Hunter.CanVolley(gcd, win, moving, mode) then return Hunter.Volley end
+    local volley = Hunter.VolleyAction(gcd, win, moving, mode, scene, pack, control, danger)
+    if volley then return volley end
     if Hunter.Worth(ttd, 7) then
         local secondary = Hunter.SecondarySting(gcd, win)
         if secondary then return secondary end
     end
 
-    local nextCD = math.min(chimeraCD, (useMulti or multiFallback) and multiCD or 999,
-        aimedAllowed and aimedCD or 999, hp <= 20 and Hunter.Cooldown(S.KillShot, gcd) or 999)
+    local nextCD = math.min(Hunter.WaitCD("marksmanship", S.ChimeraShot, gcd), (useMulti or multiFallback) and multiCD or 999,
+        aimedAllowed and Hunter.WaitCD("marksmanship", S.AimedShot, gcd) or 999, hp <= 20 and Hunter.WaitCD("marksmanship", S.KillShot, gcd) or 999)
     if (moving or not Hunter.HasLegendaryBow()) and shot(S.ArcaneShot) and nextCD > win then return S.ArcaneShot end
     if not moving and shot(S.SteadyShot) and nextCD > math.max(win, Util.CastTime(S.SteadyShot) - 0.25) then
+        if not Hunter.CanSteady(danger, gcd) then return Hunter.Wait end
         return S.SteadyShot
     end
     return Hunter.MeleeFallback(gcd, win) or S.AutoShot
@@ -284,8 +296,9 @@ local MARKSMANSHIP_ACTIONS = {
     {49045, "macro", "/startattack\n/cast 奥术射击"},
     {34477, "macro", "/cast [@focus,help,nodead][@targettarget,help,nodead] 误导"},
     {Hunter.Volley, "macro", "/cast [@cursor] 乱射"},
-    {61847, "macro", "/startattack\n/cast 龙鹰守护"},
-    {34074, "macro", "/startattack\n/cast 蝰蛇守护"},
+    {-8916, "macro", "/cast 乱射"},
+    {61847, "macro", "/startattack [combat]\n/cast 龙鹰守护"},
+    {34074, "macro", "/startattack [combat]\n/cast 蝰蛇守护"},
     {49048, "macro", "/startattack\n/cast 多重射击"},
     {49052, "macro", "/startattack\n/cast 稳固射击"},
     {49050, "macro", "/startattack\n/cast 瞄准射击"},
@@ -295,7 +308,7 @@ local MARKSMANSHIP_ACTIONS = {
     {34026, "macro", "/startattack\n/cast 杀戮命令"},
     {49001, "macro", "/startattack\n/cast 毒蛇钉刺"},
     {23989, "macro", "/startattack\n/cast 准备就绪"},
-    {53338, "macro", "/startattack\n/cast 猎人印记"},
+    {53338, "macro", "/startattack [combat]\n/cast 猎人印记"},
     {75, "macro", "/startattack\n/cast !自动射击\n/petattack [combat]"},
     {425777, "macro", "/startattack\n/cast [@cursor] 陷阱发射器：爆炸陷阱\n/use [@cursor,combat,group:raid] 萨隆邪铁炸弹"},
     {3045, "macro", "/startattack\n/use 10\n/cast 急速射击"},
@@ -353,7 +366,6 @@ LiuyueChrono:RegisterRotation("marksmanship", {
 
     GetOptions = function()
         return Hunter.AddOptions({
-            autoVolley = Hunter.VolleyOption(90),
             autoFocusKillShot = {
                 type = "toggle", name = "焦点杀戮射击", order = 88,
                 get = function() return LiuyueChrono:GetSpecConfig("autoFocusKillShot") == true end,
@@ -367,7 +379,7 @@ LiuyueChrono:RegisterRotation("marksmanship", {
             enableAutoViper = {
                 type = "toggle",
                 name = "自动回蓝守护",
-                desc = "战斗中蓝量不高于 22% 时切蝰蛇，恢复到 55% 后切回龙鹰。",
+                desc = "按蓝量阈值切换守护，支持脱战回蓝和倒数恢复龙鹰。",
                 order = 2,
                 get = function() return LiuyueChrono:GetSpecConfig("enableAutoViper") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("enableAutoViper", v) end,

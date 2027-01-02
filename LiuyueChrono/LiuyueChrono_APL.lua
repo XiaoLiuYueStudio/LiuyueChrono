@@ -1152,6 +1152,12 @@ function APL:SeatForSpell(spellID)
 end
 
 function APL:GetNextSpell()
+    local prep=LiuyueChrono.Preparation
+    if prep and not UnitAffectingCombat("player") then return prep:Recommend(self,self.RotationNextSpell) end
+    return self:RotationNextSpell()
+end
+
+function APL:RotationNextSpell()
     -- 总开关
     if not LiuyueChrono:GetConfig("enabled") then
         return ID.StartAttack
@@ -1298,7 +1304,7 @@ function APL:GetNextSpell()
             -- 刺杀在专精内确认本人命中、天赋窗口和冷血衔接。炸弹仍走下方公共入口。
             -- 火法优先处理双飞行燃烧，在专精内再询问装备、手套和炸弹。
             -- 冰 DK 三种方案都先看实际铜墙、龙喷和续病，再分配手套、炸弹和其他装备。
-            local ownItems = base == "frost_dk" or base == "balance" or base == "shadow" or base == "assassination" or base == "fire_mage" or base == "frost_mage"
+            local ownItems = base == "elemental" or base == "frost_dk" or base == "balance" or base == "shadow" or base == "assassination" or base == "fire_mage" or base == "frost_mage"
             if not ownItems and Aux.CheckEquipment and not (rot and rot.meta and rot.meta.healer) then
                 local itemSeat = Aux:CheckEquipment(plan)
                 if itemSeat then return itemSeat end
@@ -1306,7 +1312,7 @@ function APL:GetNextSpell()
             -- 【11-14】自管炸弹的专精不让通用流程推 -113（它会走自己的合并席位）
             local bombSeat = nil
             local burst = V2 and V2.Burst
-            if base ~= "frost_dk" and not (LiuyueChrono._selfBombSpecs and LiuyueChrono._selfBombSpecs[plan])
+            if base ~= "elemental" and base ~= "frost_dk" and not (LiuyueChrono._selfBombSpecs and LiuyueChrono._selfBombSpecs[plan])
                 and (not burst or burst:AllowedOnTarget()) then
                 bombSeat = Aux:CheckBombs()
             end

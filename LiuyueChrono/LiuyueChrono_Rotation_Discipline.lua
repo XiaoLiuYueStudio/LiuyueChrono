@@ -627,6 +627,7 @@ LiuyueChrono:RegisterRotation("discipline", {
             end
             -- 不治疗名单/停疗光环过滤（返回子集，席位口径不变）
             unitList = HK.FilterUnits(unitList)
+            if mode=="raid" then unitList=HK.DistinctUnits(unitList) end
             lastSeatID = Decide(unitList, mode ~= "raid")
         end
         return lastSeatID or NOOP_ID

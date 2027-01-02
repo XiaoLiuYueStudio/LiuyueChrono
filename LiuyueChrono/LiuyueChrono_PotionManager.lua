@@ -471,6 +471,8 @@ function PM:CheckCombatPotion(params)
     -- 【11-14 用户定案】临死倾泻：Boss ≤30% 且第二瓶还没喝 → 立刻喝（优先于所有时机选项，除"不喝"）
     if not self:FlaskReady() then self.combatReason="没有合剂" return nil end
     local p2mPre = LiuyueChrono:GetConfig("potion2Mode") or "auto"
+    -- 元素萨的火山窗口只影响智能档，实际冷却、背包与失败重试仍走统一校验。
+    if params.elementalWindow and p2mPre=="auto" then return GateRecommend(seat,itemID) end
     if params.fireRacial then
         if p2mPre=="auto" or p2mPre=="burst" or (p2mPre=="open" and (combatTime or 0)>=1.5) then
             return GateRecommend(seat,itemID)
