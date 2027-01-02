@@ -97,6 +97,9 @@ local function describe(plan, action)
         if not a or a[1]~=action then
             for _,v in ipairs(rotation.ActionEntries or {}) do if v[1]==action then a=v; break end end
         end
+        if not a and plan=="discipline" and rotation.GroupActions then
+            a=rotation.GroupActions[action-3600+1]
+        end
         if a and a[1] == action then
             if a[3] == "/stopmacro" then return "等待" end
             if not a.hint and (plan=="resto_shaman" or plan=="holy_paladin") then
@@ -217,7 +220,7 @@ local function buildRaidPanel()
                 b:SetText(o.name.." · "..(o.values and o.values[v] or (v and "开" or "关")))
             end
         end
-        panel.nextPage:SetText(((active=="holy_paladin" or active=="resto_shaman") and "治疗设置    " or (active=="enhancement" or active=="arms_warrior" or active=="frost_mage") and "专精与首领设置    " or "首领机制与保命    ")..group.." / "..pages.."    ›")
+        panel.nextPage:SetText(((active=="holy_paladin" or active=="resto_shaman" or active=="discipline") and "治疗设置    " or (active=="enhancement" or active=="arms_warrior" or active=="frost_mage" or active:find("^frost_dk")) and "专精与首领设置    " or "首领机制与保命    ")..group.." / "..pages.."    ›")
     end
     for i=1,6 do
         local b=AzeUI:Button(panel,"","normal",238,26)
@@ -248,7 +251,7 @@ local function buildRaidPanel()
         if plan=="holy_paladin" or plan=="resto_shaman" then
             local keys=plan=="holy_paladin" and {
                 "autoBeaconFocus","autoSacredShield","enableFlash","preCast","useHolyShock","shockMode",
-                "emergencyPct","directBeacon","beaconEarly","pullBeacon","pullSacred","useManaRestore"
+                "emergencyPct","directBeacon","beaconEarly","sacredEarly","judgementTiming","pullBeacon","pullSacred","useManaRestore"
             } or {"autoWaterShield","pullWater","enableEarthShield","preferChain","autoTotems","useManaTide",
                 "manaTidePct","useManaTotem","manaTotemPct","useSwiftChain","swiftPercent","useTidalForce"}
             for _,key in ipairs({"healIntensity","healBurst","burstHealPct","partyHurtCount","raidHurtCount"}) do keys[#keys+1]=key end
@@ -315,6 +318,22 @@ local function buildRaidPanel()
                 for i,value in ipairs(keys) do if o.get()==value then return i end end
                 return default
             end,set=function(_,v) o.set(nil,keys[v]) end}
+        end
+        if plan:find("^frost_dk") then
+            choice("pestilenceMode",{"续病与扩散","仅主目标续病","关闭"},{"auto","refresh","off"},1)
+        elseif plan=="discipline" then
+            for _,key in ipairs({"priorityShield","shieldPercent","useShadowfiend","fiendManaPct",
+                "enablePrayer","prayerCount","prayerPercent","innerFocusMode","enableBinding",
+                "bindingSelfPercent","bindingTargetPercent"}) do
+                local o=opts[key]
+                if o and o.type=="range" then
+                    local values,keys={},{}
+                    for n=o.min,o.max,o.step do
+                        values[#values+1],keys[#keys+1]=tostring(n),n
+                    end
+                    choice(key,values,keys,1)
+                elseif o then entries[#entries+1]=o end
+            end
         end
         if rot.meta.class=="HUNTER" then
             choice("bmVolleyMode",{"关","指向","鼠标","手动"},{"off","hover","cursor","manual"},1)
@@ -460,7 +479,7 @@ local function label(parent,x,y,w,h)
 end
 local function build()
     window=AzeUI:Panel("LiuyueChronoWindow",520,340)
-    window.title:SetText("小六月 · 时光    1.2.6")
+    window.title:SetText("小六月 · 时光    1.2.7")
     window:SetClampedToScreen(true)
     local function button(x,w,cb)
         local b=AzeUI:Button(window,"","normal",w,26)
@@ -522,7 +541,7 @@ L:RegisterEvent("PLAYER_LOGIN",function()
     SLASH_LIUYUECHRONO1="/lyc"
     SlashCmdList.LIUYUECHRONO=function(msg)
         if msg=="status" then
-            L:Print(lastProblem or ("v1.2.6 · "..tostring(current.plan)))
+            L:Print(lastProblem or ("v1.2.7 · "..tostring(current.plan)))
             for id,why in pairs(faults) do L:Print(id.." "..why) end
         else window:SetShown(not window:IsShown()) end
     end

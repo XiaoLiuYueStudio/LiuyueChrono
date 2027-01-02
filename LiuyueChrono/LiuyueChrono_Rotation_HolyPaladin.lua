@@ -78,7 +78,9 @@ local function GetDefaultConfig()
         preCast          = false,   -- 全场安全时强制预读
         debuffPreCast    = true,   -- 危险Debuff目标未掉血也预读
         autoBeaconFocus  = true,   -- 道标到期前自动给焦点补
-        beaconEarly      = 1,      -- 道标提前补的秒数
+        beaconEarly      = 1,
+        sacredEarly      = 2,
+        judgementTiming  = 1,      -- 1 续纯洁审判，2 冷却就绪
         useHolyShock     = true,   -- 使用神圣震击（救急+灌注）
         useManaRestore   = true,   -- 使用神圣恳求/神启续航（低蓝自动开）
         pleaManaPct      = 60,     -- 神圣恳求法力百分比阈值（低于此值且无人危急时开）
@@ -129,13 +131,13 @@ local tracker = HK.NewCastTracker({
 -- 审判内部 CD 兜底：WLK 审判共用 CD，但实测 GetSpellCooldown(20186) 恒返 0（惩戒骑结论），
 -- 单靠 CD 查询会每 GCD 重推。记“实际施放成功”时刻，配时间窗（智慧/圣光 8s、公正 10s）双保险。
 -- 仅奶骑监听态更新，避免非奶骑专精空跑事件回调。
-local lastJudgeTime = 0
+local lastJudgeTime
 do
     local judgeFrame = CreateFrame("Frame")
     judgeFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
     judgeFrame:SetScript("OnEvent", function(_, _, unit, spellName, spellId)
         if not LiuyueChrono:IsSpecListening("holy_paladin") then return end
-        if unit == "player" and (spellId==S.Judgement or spellId==S.JudgementLight or spellId==S.JudgementJustice or spellName == (Util.SpellName(S.Judgement) or "智慧审判")
+        if unit == "player" and (spellId==S.Judgement or spellId==S.JudgementCD or spellId==S.JudgementLight or spellId==S.JudgementJustice or spellName == (Util.SpellName(S.Judgement) or "智慧审判")
             or spellName == (Util.SpellName(S.JudgementLight) or "圣光审判")
             or spellName == (Util.SpellName(S.JudgementJustice) or "公正审判")) then
             lastJudgeTime = GetTime()
@@ -193,20 +195,23 @@ if Util.SpellName(S.DivineIllum) ~= nil then
     }
 end
 
--- 审判全局席（各按所学技能建席，未学不占席不推荐）：
--- 审判走 [@target,harm,nodead] 宏——奶骑当前目标常为友善，普通 spell 席位对敌技能
--- 会被客户端拒绝，加 harm 条件确保只在敌对目标上施放。
--- 圣洁护盾不再走全局自施席：2026-10-14 已并入 MACRO_SPELLS 每单位席，盾才能落到坦克/优先目标。
-local JUDGE_WISDOM_SEAT_ID, JUDGE_LIGHT_SEAT_ID, JUDGE_JUSTICE_SEAT_ID = nil, nil, nil
-local function AddGlobalSeat(spellId, macroText)
-    if Util.SpellName(spellId) == nil then return nil end
-    local id = 2000 + #HOLY_ACTIONS + 1
-    HOLY_ACTIONS[#HOLY_ACTIONS + 1] = { id, "macro", macroText, GetSpellTexture(spellId) }
-    return id
+-- 原目标的三种审判保持原席位。仅在玩家未选敌时，才考虑友方焦点正在打的敌人。
+local judges = {}
+local function AddJudgement(id, name, unit)
+    local sid = 2000 + #HOLY_ACTIONS + 1
+    local entry = {sid, "macro", "/cast [@"..unit..",harm,nodead,combat,nochanneling] "..name,
+        GetSpellTexture(id), holyJudge=true}
+    HOLY_ACTIONS[#HOLY_ACTIONS+1] = entry
+    judges[sid] = {id=id, name=name}
+    return sid
 end
-JUDGE_WISDOM_SEAT_ID  = AddGlobalSeat(S.Judgement,        "/cast [@target,harm,nodead] " .. (Util.SpellName(S.Judgement) or "智慧审判"))
-JUDGE_LIGHT_SEAT_ID   = AddGlobalSeat(S.JudgementLight,   "/cast [@target,harm,nodead] " .. (Util.SpellName(S.JudgementLight) or "圣光审判"))
-JUDGE_JUSTICE_SEAT_ID = AddGlobalSeat(S.JudgementJustice, "/cast [@target,harm,nodead] " .. (Util.SpellName(S.JudgementJustice) or "公正审判"))
+local wisdom = AddJudgement(S.Judgement,"智慧审判","target")
+local light = AddJudgement(S.JudgementLight,"圣光审判","target")
+local justice = AddJudgement(S.JudgementJustice,"公正审判","target")
+for _,seat in ipairs({wisdom,light,justice}) do
+    local info=judges[seat]
+    info.focus=AddJudgement(info.id,info.name,"focustarget")
+end
 
 local function Seat(spellId, unit)
     local m = seatOf[spellId]
@@ -224,37 +229,68 @@ local function Cfg(key, default)
     return v
 end
 
--- 审判选择器决议：返回当前选择对应的审判席位（未学/无席位则 nil）；smart=智慧审判
-local function ResolveJudgeSeat()
-    local choice = Cfg("judgementChoice", "smart")
-    local skills = LiuyueChrono.RotationSkills
+-- 各等级的纯洁审判共用名称。存在但读不到时间时不抢占治疗。
+local pureRanks = {[53655]=true,[53656]=true,[53657]=true,[54152]=true,[54153]=true}
+local function PureActive(cover)
+    for i=1,40 do
+        local name,_,_,_,_,e6,e7,_,_,id10,id11=UnitBuff("player",i,"HELPFUL")
+        if not name then return false end
+        if name=="纯洁审判" or pureRanks[id10] or pureRanks[id11] then
+            local expiry=type(e7)=="number" and e7 or e6
+            return type(expiry)~="number" or expiry<=0 or expiry-GetTime()-cover>=3
+        end
+    end
+    return false
+end
+
+local breakable = {118,12824,12825,12826,28271,28272,28270,61305,61721,61780,51514,
+    9484,9485,10955,3355,14308,14309,6770,2070,11297,51724,2637,18657,18658,20066,2094,1776,6358}
+local function JudgeAction(cover)
+    if not UnitAffectingCombat("player") or UnitChannelInfo("player") then return end
+    if Cfg("judgementTiming",1)~=2 and PureActive(cover) then return end
+    local unit="target"
+    if not (UnitExists(unit) and UnitCanAttack("player",unit)) then
+        if not UnitExists("focus") or not UnitIsFriend("player","focus") or UnitIsDeadOrGhost("focus") then return end
+        unit="focustarget"
+    end
+    if not UnitExists(unit) or UnitIsDeadOrGhost(unit) or not UnitCanAttack("player",unit)
+        or not UnitAffectingCombat(unit) then return end
+    local policy=LiuyueChrono.TargetPolicy
+    if policy and policy.IsKologarnPart and not policy:IsKologarnPart(unit) then return end
+    if unit=="focustarget" then
+        if LiuyueChrono.APL.IsAOEIgnoredUnit and LiuyueChrono.APL:IsAOEIgnoredUnit(unit) then return end
+        if CS.HasAnyDebuff and CS:HasAnyDebuff(unit,breakable) then return end
+    end
+    local choice=Cfg("judgementChoice","smart")
+    local skills=LiuyueChrono.RotationSkills
     local function pick(seat)
-        if seat and (not skills or not skills.Allowed or skills.Allowed("holy_paladin", seat)) then return seat end
+        local info=judges[seat]
+        if skills and skills.Allowed and not skills.Allowed("holy_paladin",seat) then return end
+        local rank=info.id
+        if seat==wisdom and IsSpellKnown and IsSpellKnown(S.JudgementCD) then rank=S.JudgementCD end
+        if IsUsableSpell and not IsUsableSpell(rank) then return end
+        if IsSpellInRange(info.name,unit)~=1 then return end
+        -- 某些客户端只在 53408 报冷却，另一些只在实际施法 ID 上报。
+        local function blocked(id)
+            local start,duration,enabled=GetSpellCooldown(id)
+            return (id==rank and enabled==0) or (start and start>0 and duration and duration>1.5
+                and start+duration-GetTime()>cover)
+        end
+        if blocked(rank) or (rank~=S.JudgementCD and blocked(S.JudgementCD)) then return end
+        if lastJudgeTime and GetTime()+cover-lastJudgeTime < (seat==justice and 10 or 8) then return end
+        if unit=="focustarget" then return info.focus end
+        return seat
     end
-    if choice == "light" then return pick(JUDGE_LIGHT_SEAT_ID)
-    elseif choice == "wisdom" then return pick(JUDGE_WISDOM_SEAT_ID)
-    elseif choice == "justice" then return pick(JUDGE_JUSTICE_SEAT_ID) end
-    return pick(JUDGE_WISDOM_SEAT_ID) or pick(JUDGE_LIGHT_SEAT_ID)
+    if choice=="light" then return pick(light) end
+    if choice=="wisdom" then return pick(wisdom) end
+    if choice=="justice" then return pick(justice) end
+    if choice=="smart" then return pick(wisdom) or pick(light) end
 end
 
--- 审判就绪：内部时间窗为主闸（施放成功后 8/10 秒内不推），CD 查询为辅闸
--- （仅当查到真实长 CD 且未就绪才拦；查不到时由时间窗兜底，防恒 0 每 GCD 重推）
-local function JudgeReady()
-    local seat = ResolveJudgeSeat()
-    if not seat then return false end
-    local fallback = (Cfg("judgementChoice", "smart") == "justice") and 10 or 8
-    if (GetTime() - lastJudgeTime) < fallback then return false end
-    local cdId = (seat == JUDGE_JUSTICE_SEAT_ID) and S.JudgementJustice or S.JudgementCD
-    local start, duration = GetSpellCooldown(cdId)
-    if start and start > 0 and duration and duration > 1.5 then
-        if (start + duration - GetTime()) > 1.5 then return false end
-    end
-    return true
-end
-
--- 有存活敌对目标（审判填充前提；奶骑默认目标常为友善，须显式判定）
-local function HasEnemyTarget()
-    return UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDeadOrGhost("target")
+function LiuyueChrono.ConfirmHolyJudge(entry)
+    local cover=Util.GCDCover(CS:GetSpellCD(61304))
+    return LiuyueChrono._currentSpecKey=="holy_paladin" and cover<=Util.CastWindow(0)
+        and JudgeAction(cover)==entry[1]
 end
 
 -- 预扫描池取缺口
@@ -267,7 +303,24 @@ end
 
 
 local beacon, sacred, illum, plea = {key="beaconMode"}, {key="sacredMode"}, {}, {}
-local function Decide(unitList)
+-- 中度掉血只给首次挂标留一口治疗。已挂过的目标续期、断档重补都不再等。
+local function CareDue(state, unit, left, spell, early, cover, lock)
+    local due=left==0 or (left>0 and early>0 and left<=cover+math.max(early,lock))
+    if not unit or not due or not Gate(spell) or not HK.ReadyRank(spell) then
+        HK.Offer(state,nil,false)
+        return false
+    end
+    return true
+end
+
+-- 只有实际选中的动作才开始计时。未收到光环时短暂让出给治疗，避免连续失败后停补 12 秒。
+local function CareOffer(state,unit,spell)
+    if not HK.Offer(state,unit,true) then return end
+    state.nextTry=math.min(state.nextTry, state.untilTime+0.45)
+    return Seat(spell,unit)
+end
+
+local function Decide(unitList,cover)
     local moving = HK.IsMoving()
     local bigGap = Cfg("holyLightGap",4000)
     local smallGap = Cfg("flashGap",2000)
@@ -352,23 +405,42 @@ local function Decide(unitList)
         if action then return action end
     end
 
-    local early=Cfg("beaconEarly",1)
-    local remaining=active and HK.AuraRemain(active,S.Beacon,false,true) or 0
-    local due=who and (who~=active or (early>0 and remaining>=0 and remaining<=early))
-    if not due then
-        beacon.wait=nil
-        HK.Offer(beacon,nil,false)
-    elseif HK.PullWindow("pullBeacon",6) and available(S.Beacon) then
-        local now=GetTime()
-        if not lowest or lowest.pct>=70 then
-            beacon.wait=nil
-        elseif not beacon.wait or beacon.waitTarget~=UnitGUID(who) then
-            beacon.wait,beacon.waitTarget=now,UnitGUID(who)
+    -- 估算下一次能出手的时间，防止明知下一个大光会跨过到期点仍去读条。
+    local haste=1+(UnitSpellHaste and UnitSpellHaste("player") or 0)/100
+    local gcd=math.max(1,1.5/haste)
+    local lock=gcd+0.15
+    if big and not moving and (lowest or prep) then
+        local duration=(select(4,GetSpellInfo(big)) or 0)/1000
+        lock=math.max(lock,duration+0.15)
+    end
+    local be,se=Cfg("beaconEarly",1),Cfg("sacredEarly",2)
+    local bTime=who and who==active and HK.AuraRemain(active,S.Beacon,false,true) or 0
+    local sTime=target and target==shield and HK.AuraRemain(shield,S.SacredShield,false,true) or 0
+    -- 两个光环若会在连续两个出手机会内同时到期，先续更短的一个。
+    if be>0 and se>0 and bTime>0 and sTime>0 and math.max(bTime,sTime)<=cover+lock+gcd then
+        lock=lock+gcd
+    end
+    local markDue=CareDue(beacon,who,bTime,S.Beacon,be,cover,lock) and HK.PullWindow("pullBeacon",6)
+    local shieldDue=CareDue(sacred,target,sTime,S.SacredShield,se,cover,lock) and HK.PullWindow("pullSacred",4)
+    if markDue and bTime==0 and beacon.last~=UnitGUID(who) and lowest and lowest.pct<70 then
+        if not beacon.wait or beacon.waitTarget~=UnitGUID(who) then
+            beacon.wait,beacon.waitTarget=GetTime(),UnitGUID(who)
         end
-        -- 中度群伤给第一口治疗留时间，普通掉血不推迟首挂或续标。
-        if not beacon.wait or now-beacon.wait>=1.6 then
-            if HK.Offer(beacon,who,true) then return Seat(S.Beacon,who) end
+        if GetTime()-beacon.wait<1.6 then
+            markDue=false
+            if shieldDue and sTime==0 and sacred.last~=UnitGUID(target) then shieldDue=false end
         end
+    else beacon.wait=nil end
+    local shieldFirst=shieldDue and sTime>0 and (bTime==0 or sTime<bTime)
+    local maintenance=shieldFirst and CareOffer(sacred,target,S.SacredShield)
+    if not maintenance and markDue then maintenance=CareOffer(beacon,who,S.Beacon) end
+    if not maintenance and shieldDue and not shieldFirst then maintenance=CareOffer(sacred,target,S.SacredShield) end
+    if maintenance then return maintenance end
+
+    -- 中度群伤、危险机制和急救时让出审判，安全时不让普通治疗或预读无限挤掉审判。
+    if not burst and not danger and (not lowest or lowest.pct>=70) then
+        local judgement=JudgeAction(cover)
+        if judgement then return judgement end
     end
 
     local candidate=best
@@ -404,12 +476,6 @@ local function Decide(unitList)
             return Seat(small,danger)
         end
     end
-    local rem=shield and HK.AuraRemain(shield,S.SacredShield,false,true) or 0
-    local refresh=target and (target~=shield or (rem>=0 and rem<=2))
-    if HK.Offer(sacred,target,refresh and HK.PullWindow("pullSacred",4) and available(S.SacredShield)) then
-        return Seat(S.SacredShield,target)
-    end
-    if Util.InCombat() and HasEnemyTarget() and JudgeReady() then return ResolveJudgeSeat() end
     if prep and small and not moving then
         local fallback=mainTank or melee or (selfUnit and (not marked or selfUnit~=marked.unit) and selfUnit)
         if fallback then return Seat(small,fallback) end
@@ -482,7 +548,7 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
                 "小缺口允许使用圣光闪现，关闭后保留大光治疗方式。", 4),
             beaconEarly = {
                 type = "range", name = "道标提前秒数",
-                desc = "道标结束前多少秒开始补（0=掉完才补，默认1）",
+                desc = "默认提前1秒。若下一次读条会跨过到期点则提前续，设为0只在缺失时补。",
                 min = 0, max = 10, step = 1, order = 6,
                 get = function() return LiuyueChrono:GetSpecConfig("beaconEarly") or 1 end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("beaconEarly", v) end,
@@ -597,7 +663,11 @@ LiuyueChrono:RegisterRotation("holy_paladin", {
                 order = 16, fontSize = "medium",
             },
         }
-t.autoBeaconFocus=HK.CareOption("beaconMode","autoBeaconFocus","enableBeacon","圣光道标目标",5)
+        t.sacredEarly=HK.Range("sacredEarly","护盾提前秒数",12.6,0,10,1,2,
+            "圣洁护盾默认提前2秒。若下一次读条会跨过到期点则提前续，设为0只在缺失时补。")
+        t.judgementTiming=HK.Choice("judgementTiming","审判时机",14.5,{"仅续纯洁审判","冷却好了就打"},1,
+            "仅续时，在纯洁审判缺失或剩余不足3秒时打。冷却模式不等急速到期。均让位于急救、群伤、道标和护盾。无敌对目标时可对友方焦点正在攻击的敌人施放。")
+        t.autoBeaconFocus=HK.CareOption("beaconMode","autoBeaconFocus","enableBeacon","圣光道标目标",5)
         t.autoSacredShield=HK.CareOption("sacredMode","autoSacredShield","enableSacredShield","圣洁护盾目标",12.5)
         t.shockMode=HK.Choice("shockMode","神圣震击策略",11.1,{"常规","积极","仅急救"},1,
             "常规用于急救、移动及中等缺口，积极优先使用瞬发，仅急救只在达到急救血线时使用。")
@@ -622,16 +692,17 @@ t.autoBeaconFocus=HK.CareOption("beaconMode","autoBeaconFocus","enableBeacon","�
         -- 脱战同样参与治疗决策（旧版返回 6603 会引导 /startattack 误切敌对目标）
         -- 全队满血时 Decide 自然回空转席
 
-        local GCD = CS:GetSpellCD(61304)
-        if UnitCastingInfo("player") or UnitChannelInfo("player") then
-            GCD = Util.GCDCover(GCD)
+        local GCD = Util.GCDCover(CS:GetSpellCD(61304))
+        if UnitChannelInfo("player") or GCD>Util.CastWindow(0) then
+            lastSeatID,lastCalcTime=nil,GetTime()-1
+            return NOOP_ID
         end
         local now = GetTime()
         if (lastSeatID and lastSeatID~=NOOP_ID and lastSeatID<=2000+#UNITS*MACRO_COUNT
             and not Gate(MACRO_SPELLS[(lastSeatID-2001)%MACRO_COUNT+1])) then
             lastSeatID,lastCalcTime=nil,now-0.5
         end
-        if now-lastCalcTime>=0.25 and GCD<=Util.CastWindow() then
+        if now-lastCalcTime>=0.12 then
             lastCalcTime = now
             -- 分组形态走 HK.GroupMode()：原先直接问 GetNumRaidMembers /
             -- GetNumPartyMembers，这两个 API 在 5.0.4 就被移除了，当前环境恒为 nil
@@ -648,7 +719,7 @@ t.autoBeaconFocus=HK.CareOption("beaconMode","autoBeaconFocus","enableBeacon","�
             end
             -- 不治疗名单/停疗光环过滤（返回子集，席位口径不变）
             unitList = HK.DistinctUnits(HK.FilterUnits(unitList))
-            lastSeatID = Decide(unitList)
+            lastSeatID = Decide(unitList,GCD)
         end
         return lastSeatID or NOOP_ID
     end,

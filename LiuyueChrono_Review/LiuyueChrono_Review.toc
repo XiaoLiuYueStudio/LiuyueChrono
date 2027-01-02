@@ -4,7 +4,7 @@
 ## Title-zhCN: 小六月·DPS 复盘
 ## Notes: 在游戏内查看个人战报、施法时间轴、技能覆盖与同场景对比。
 ## Author: 六月耶
-## Version: 1.2.6
+## Version: 1.2.7
 ## Dependencies: LiuyueChrono
 ## SavedVariablesPerCharacter: LiuyueChronoCommunityReviewDB
 Rules.lua

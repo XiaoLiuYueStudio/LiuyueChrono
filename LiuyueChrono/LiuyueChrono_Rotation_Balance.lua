@@ -521,7 +521,7 @@ LiuyueChrono:RegisterRotation("balance", {
         end
 
         local mode, boss = LiuyueChrono:GetAOEMode(), APL:IsTargetBossUnit()
-        local win = Util.CastWindow()
+        local win = Util.CastWindow(0)
         local cover = Util.GCDCover(CS:GetSpellCD(61304))
         local remaining = math.max(0, Util.TargetDeadTime()-cover)
         local wrathCT = (select(4, GetSpellInfo(S.Wrath)) or 1500)/1000

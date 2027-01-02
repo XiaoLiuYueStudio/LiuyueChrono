@@ -92,6 +92,11 @@ end
 -- 共用函数包（2026-09-05）：GetNextSpell 引用的文件级局部变量数超过 Lua 5.1
 -- 60 upvalue 硬限，把仅它使用的辅助函数收进 FN 表，10 个名字只占 1 个名额
 local FN = {}
+function FN.SceneEnabled(id,name)
+    local raid=LiuyueChrono.RaidMechanics
+    if raid and raid.Enabled then return raid.Enabled(id,name) end
+    return LiuyueChrono:GetConfig("bossStratsEnabled")~=false
+end
 
 -- 当前目标本体是否Boss（铜墙/冰龙/增效兜底只服务Boss本体）
 function FN.IsCurrentTargetBoss()
@@ -193,7 +198,7 @@ end
 local function SceneBurstHold(AOECount)
     local tname = UnitExists("target") and UnitName("target") or ""
     -- ① 冰吼（TOC1 P3 诺森德猛兽 649）：撞墙踉跄晕眩出现前压制铜墙全爆发
-    if SceneFindUnit("冰吼") then
+    if SceneFindUnit("冰吼") and FN.SceneEnabled(649,"诺森德猛兽") then
         if IcehowlHasStagger() then return false end              -- 踉跄晕眩易伤窗口 → 放行全爆发
         if tname:find("冰吼", 1, true) then                        -- 冰吼将死兜底：宁晚开不空留
             local ttd = Util.TargetDeadTime()
@@ -202,7 +207,7 @@ local function SceneBurstHold(AOECount)
         return true                                                -- 未撞墙 → 压制
     end
     -- ② 加亚莱（ZAM3 龙鹰 1191）：龙鹰小怪波到位前压制铜墙+死从天降
-    if tname:find("加亚莱", 1, true) or SceneFindUnit("加亚莱") then
+    if (tname:find("加亚莱", 1, true) or SceneFindUnit("加亚莱")) and FN.SceneEnabled(1191,"加亚莱") then
         local combatTime = combatStartTime and (GetTime() - combatStartTime) or 0
         local reached = combatTime >= JIALAI_DELAY_TIME and (AOECount or 0) >= JIALAI_MIN_AOE
         local timeout = combatTime >= JIALAI_DELAY_TIME + 40
@@ -342,7 +347,7 @@ end
 -- 未前置声明的 local 会静默变全局查找，运行时为 nil（08-28 APL错误 line310 根因）
 local SigilDanceEnabled
 local RebuildSigilDanceMacros
-local RebuildBurstMacros   -- 爆发宏按种族和炸弹开关动态构建
+local RebuildBurstMacros   -- 爆发宏按种族动态构建，炸弹独立判断
 local sigilMacrosReady
 local SIGIL_SLOT, SIGIL_START_ITEM_ID, SIGIL_SWAP_BACK_ID
 local SigilSlotCDReady   -- 圣物槽换装CD就绪判定；定义在 RunOpener 之后，起手魔印舞块要调用，前置声明防变全局
@@ -487,7 +492,34 @@ local function readTree(tab)
     end
     return points
 end
-local function RefreshBuildState()
+-- 预设保存雕文法术，实装接口一般给效果 ID。绝不按图标匹配（小传染雕文同图标）。
+function FN.ReadGlyphs(group)
+    local disease, strike, seen=false,false,false
+    if not GetGlyphSocketInfo then return false,false,false end
+    for i=1,6 do
+        local ok,enabled,kind,third,fourth
+        if group then
+            ok,enabled,kind,third,fourth=pcall(GetGlyphSocketInfo,i,group)
+        else
+            ok,enabled,kind,third,fourth=pcall(GetGlyphSocketInfo,i)
+        end
+        if ok and enabled and enabled~=0 then
+            local id=type(fourth)=="number" and fourth>0 and fourth or nil
+            -- 第三位在部分客户端是槽位序号或图标，仅认明确匹配的法术。
+            if not id and (third==GLYPH_DISEASE or third==63959 or third==GLYPH_FROSTSTRIKE or third==58715) then
+                id=third
+            end
+            if type(id)=="number" and id>0 then
+                seen=true
+                if id==GLYPH_DISEASE or id==63959 then disease=true end
+                if id==GLYPH_FROSTSTRIKE or id==58715 or GetSpellInfo(id)=="冰霜打击雕文" then strike=true end
+            end
+        end
+    end
+    return disease,strike,seen
+end
+
+local function RefreshBuildState(group)
     RefreshBlackBladeState()
     local b,f,u=readTree(1),readTree(2),readTree(3)
     talents.blood,talents.frost,talents.unholy=b,f,u
@@ -498,20 +530,16 @@ local function RefreshBuildState()
     talents.wall = KnowsAny({ID.UnbreakArmor})
     talents.erw = KnowsAny({ID.EmpowerRune})
     talents.loaded=true
-    hasDiseaseGlyph,hasFSGlyph=false,false
-    if GetGlyphSocketInfo then
-        for i=1,6 do
-            local ok,enabled,_,_,spell=pcall(GetGlyphSocketInfo,i)
-            if ok and enabled then
-                if spell==GLYPH_DISEASE then hasDiseaseGlyph=true end
-                if spell==GLYPH_FROSTSTRIKE or (spell and GetSpellInfo(spell)=="冰霜打击雕文") then hasFSGlyph=true end
-            end
-        end
-    end
+    talents.group=group
+    local seen
+    hasDiseaseGlyph,hasFSGlyph,seen=FN.ReadGlyphs(group)
+    if group and not seen then hasDiseaseGlyph,hasFSGlyph,seen=FN.ReadGlyphs() end
     talents.fsCost=hasFSGlyph and 32 or 40
     talents.tap=KnowsAny({ID.BloodTap})
-    talents.pest=KnowsAny({ID.Pestilence})
     local skills=LiuyueChrono.RotationSkills
+    talents.pest=KnowsAny({ID.Pestilence}) or (skills and skills.Learned and skills.Learned("传染",ID.Pestilence))
+    -- 登录、切组时可能早于法术书及雕文同步。空结果不永久缓存。
+    talents.retryAt=(not seen or not talents.pest) and GetTime()+2 or nil
     talents.bloodStrike=KnowsAny({ID.BloodStrike}) or (skills and skills.Learned and skills.Learned("鲜血打击",ID.BloodStrike))
     talents.diseaseSeconds=IsPlayerSpell and (IsPlayerSpell(49562) and 21 or IsPlayerSpell(49036) and 18 or 15)
     talents.setCount=0
@@ -521,10 +549,12 @@ local function RefreshBuildState()
             if item and item>=271844 and item<=271848 then talents.setCount=talents.setCount+1 end
         end
     end
-    -- 装备计数只作诊断。以客户端实际消耗为准，接口缺失或数据异常时保留雕文基线。
+    -- 能读实际消耗时以客户端为准。仅在没有消耗接口且确认穿齐四件时估算套装减免。
     talents.costSource="雕文估算"
     local getCost=GetSpellPowerCost or (C_Spell and C_Spell.GetSpellPowerCost)
-    if getCost then
+    if not getCost and talents.setCount>=4 then
+        talents.fsCost,talents.costSource=talents.fsCost-5,"四件套估算"
+    elseif getCost then
         local ok,costs=pcall(getCost,ID.FrostStrike)
         if ok and type(costs)=="table" then
             for _,row in ipairs(costs) do
@@ -575,7 +605,10 @@ function FN.Tap(now)
 end
 
 function FN.Profile(plan)
-    if not talents.loaded then RefreshBuildState() end
+    local group=GetActiveTalentGroup and GetActiveTalentGroup()
+    if not talents.loaded or talents.group~=group or (talents.retryAt and GetTime()>=talents.retryAt) then
+        RefreshBuildState(group)
+    end
     return FN.Build(plan),talents.fsCost,talents
 end
 
@@ -605,6 +638,23 @@ function FN.GetRuneState()
         end
     end
     return st
+end
+
+function FN.NextBlood(r,gcd)
+    local nextCD=999
+    for i=1,6 do
+        if r.kind[i]==1 or r.kind[i]==4 then nextCD=math.min(nextCD,r.cd[i]) end
+    end
+    return math.max(0,nextCD-gcd)
+end
+
+function FN.MeleeRange()
+    if not UnitExists("target") then return false end
+    local reach=IsSpellInRange(Util.SpellName(ID.BloodStrike) or "鲜血打击","target")
+    if reach==nil then reach=IsSpellInRange(Util.SpellName(ID.PlagueStrike) or "暗影打击","target") end
+    if reach==nil then reach=IsSpellInRange(Util.SpellName(ID.FrostStrike) or "冰霜打击","target") end
+    if reach==nil then reach=IsSpellInRange(Util.SpellName(ID.Pestilence) or "传染","target") end
+    return reach==1 or reach==true
 end
 
 function FN.RuneGraceForKind(r, kind)
@@ -706,6 +756,25 @@ end
 local pestPending, pestAttemptSig, pestConfirmedSig = false, nil, nil
 local primaryPestPending, primaryPestMiss = false, false
 local primaryPestAt, primaryPestGUID = 0, nil
+local pestByTarget = {}
+local diseaseClock = {}
+function FN.DiseaseLeft(id,now,gcd)
+    local guid=UnitGUID("target")
+    if diseaseClock.guid~=guid then diseaseClock={guid=guid} end
+    local duration=CS:GetDebuff("target",id,"HARMFUL|PLAYER") or 0
+    if duration==-1 then
+        local expiry=diseaseClock[id] or now+5
+        diseaseClock[id]=expiry
+        local last=pestByTarget[guid]
+        if hasDiseaseGlyph and last and last+0.2<=now then
+            expiry=math.max(expiry,last+(talents.diseaseSeconds or 15))
+        end
+        duration=math.max(0,expiry-now)
+    else
+        diseaseClock[id]=duration>0 and now+duration or nil
+    end
+    return math.max(0,duration-gcd)
+end
 -- 同一批近身、已接战且可计数的单位只扩散一次。远处姓名板和脱战小怪不参与确认。
 local wave={at=-1,units={},seen={},ids={},sig="",count=0}
 local cc={ [118]=true,[12824]=true,[12825]=true,[12826]=true,[28271]=true,[28272]=true,
@@ -761,16 +830,26 @@ end
 function FN.Encounter()
     if LiuyueChrono:GetConfig("bossStratsEnabled")==false then return 0 end
     local enc=LiuyueChrono.currentEncounterID or 0
-    if enc>=100000 then enc=enc-100000 end
+    local name=UnitName("target")
+    local bs=LiuyueChrono.BossStrats
     if enc==0 then
-        local name=UnitName("target")
-        if name=="莫罗斯" then return 653 elseif name=="莫加尔大王" then return 649
-        elseif name=="玛瑟里顿" or name=="地狱火导魔者" then return 651
-        elseif name=="夜之魇" then return 662 elseif name=="馆长" then return 656
-        elseif name=="特雷斯坦·邪蹄" then return 657 end
+        enc=(bs and bs.AliasIndex and bs.AliasIndex[name]) or (name=="地狱火导魔者" and 651) or 0
     end
+    local key=bs and bs.EncounterKey and bs:EncounterKey(enc,name) or enc
+    local strat=bs and bs.Strategies and bs.Strategies[key]
+    -- 649、661 和十字军试炼重号，先按副本/名称解析，不能套用卡拉赞规则。
+    if strat and not strat.p7ID and (key==649 or key==661) then return 0 end
+    enc=strat and strat.p7ID or (enc>=100000 and enc-100000 or enc)
+    if not FN.SceneEnabled(enc,strat and strat.name or name) then return 0 end
     return enc
 end
+-- 仅限制智能档。莫加尔、导魔者与歌剧院按实际聚怪，保留手动单体/群体及控怪保护。
+local singleBoss={[650]=true,[654]=true,[658]=true,[659]=true,[661]=true}
+local noGround={[652]=true,[656]=true,[747]=true,[749]=true,[750]=true,[754]=true}
+local packBoss={[633]=true,[637]=true,[645]=true,[728]=true,[729]=true,
+    [747]=true,[749]=true,[750]=true,[754]=true,[1191]=true,[1192]=true,[1193]=true}
+local bombMinimum={[645]=3,[1192]=2,[1191]=10,[728]=5,[729]=4}
+local dragonMinimum={[645]=3,[1191]=5,[728]=5,[729]=4}
 function FN.CanDnD(r)
     return math.max(0,1-r.blood)+math.max(0,1-r.frost)+math.max(0,1-r.unholy)<=r.death
 end
@@ -883,12 +962,16 @@ Manager:RegisterEvent("PLAYER_REGEN_DISABLED")
 Manager:RegisterEvent("PLAYER_REGEN_ENABLED")
 Manager:RegisterEvent("PLAYER_TALENT_UPDATE")
 Manager:RegisterEvent("GLYPH_UPDATED")
+for _,event in ipairs({"GLYPH_ADDED","GLYPH_REMOVED","ACTIVE_TALENT_GROUP_CHANGED","PLAYER_ENTERING_WORLD"}) do
+    pcall(Manager.RegisterEvent,Manager,event)
+end
 Manager:RegisterEvent("SPELLS_CHANGED")
 Manager:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 Manager:SetScript("OnEvent", function(_, evt)
-    if evt=="PLAYER_TALENT_UPDATE" or evt=="GLYPH_UPDATED" or evt=="SPELLS_CHANGED" or evt=="PLAYER_EQUIPMENT_CHANGED" then
+    if evt=="PLAYER_TALENT_UPDATE" or evt=="GLYPH_UPDATED" or evt=="SPELLS_CHANGED" or evt=="PLAYER_EQUIPMENT_CHANGED"
+        or evt=="GLYPH_ADDED" or evt=="GLYPH_REMOVED" or evt=="ACTIVE_TALENT_GROUP_CHANGED" or evt=="PLAYER_ENTERING_WORLD" then
         talents.loaded=false
-        if evt=="PLAYER_TALENT_UPDATE" then EndOpener();StopMidSeq() end
+        if evt=="PLAYER_TALENT_UPDATE" or evt=="ACTIVE_TALENT_GROUP_CHANGED" then EndOpener();StopMidSeq() end
         return
     end
     if not LiuyueChrono:IsSpecListening("frost_dk") then return end   -- 关闭态/非冰DK：静默短路
@@ -916,13 +999,17 @@ Manager:SetScript("OnEvent", function(_, evt)
                 local info = { CombatLogGetCurrentEventInfo() }
                 local sID, sName = info[12], info[13]
                 -- 传染成功（OnCastSuccess PE 分支）：冻结主目标 MISS 短窗 + AOE 时开签名校验窗；
-                if sID == ID.Pestilence or sName == Util.SpellName(ID.Pestilence) then
+                if sID == ID.Pestilence or (sName and sName == Util.SpellName(ID.Pestilence)) then
                     lastPestilenceCast = GetTime()   -- 传染最小间隔防抖基准
                     primaryPestPending, primaryPestMiss = true, false
-                    primaryPestAt, primaryPestGUID = GetTime(), info[8]
-                if FN.Wave(GetTime()).count>=2 then
-                    pestPending=true
-                    pestAttemptSig=wave.sig
+                    primaryPestAt, primaryPestGUID = lastPestilenceCast, info[8]
+                    if not primaryPestGUID or primaryPestGUID=="" or primaryPestGUID==playerGUID then
+                        primaryPestGUID=UnitGUID("target")
+                    end
+                    if primaryPestGUID then pestByTarget[primaryPestGUID]=primaryPestAt end
+                    if FN.Wave(GetTime()).count>=2 then
+                        pestPending=true
+                        pestAttemptSig=wave.sig
                     end
                 end
                 -- 铜墙/分流真实施放时间（内置技能游戏内建CD显示不可靠，冰龙预憋与取消分流按真实时间算）
@@ -979,11 +1066,19 @@ Manager:SetScript("OnEvent", function(_, evt)
                 if dstG ~= src and (miss == "MISS" or miss == "DODGE" or miss == "PARRY" or miss == "RESIST") then
                     -- 传染 MISS：主目标 MISS → 重推传染；AOE 签名窗标记观察到 MISS
                     if info[12] == ID.Pestilence then
-                        if dstG == primaryPestGUID then
-                            primaryPestPending, primaryPestMiss = false, true
+                        if dstG and (dstG==primaryPestGUID or (pestByTarget[dstG]==lastPestilenceCast
+                            and GetTime()-lastPestilenceCast<1)) then
+                            pestByTarget[dstG]=nil
+                            if dstG==UnitGUID("target") then primaryPestPending, primaryPestMiss=false,true end
                         end
                     end
                     -- 白字、其他技能或副目标未命中不能回退起手。断病及主目标传染抵抗单独补救。
+                end
+            elseif sub=="SPELL_AURA_APPLIED" or sub=="SPELL_AURA_REFRESH" then
+                -- 接口只有“存在”标记时，直接补病后的计时也必须重新开始。
+                local dst,_,_,_,id=select(8,CombatLogGetCurrentEventInfo())
+                if dst and dst==diseaseClock.guid and (id==ID.FrostFever or id==ID.BloodPlague) then
+                    diseaseClock[id]=GetTime()+(talents.diseaseSeconds or 15)
                 end
             elseif sub == "SPELL_AURA_REMOVED" then
                 -- 起手期当前目标疾病被移除 → 快速置疾病恢复态（事件驱动，不等下一帧轮询）
@@ -996,7 +1091,7 @@ Manager:SetScript("OnEvent", function(_, evt)
             end
         end
     elseif evt == "PLAYER_REGEN_DISABLED" then
-        RefreshBuildState()
+        RefreshBuildState(GetActiveTalentGroup and GetActiveTalentGroup())
         -- 每场战斗刷新一次 APL 错误锁：本战若再报错必打印（防旧错误吞掉新错误提示）
         LiuyueChrono._lastAPLError = nil
         sigilDanceCombatStart = GetTime()
@@ -1005,6 +1100,8 @@ Manager:SetScript("OnEvent", function(_, evt)
         -- 进战后只能用脱战时已注入的换装宏。缓存刚补齐也不能在战斗中变更安全按钮。
         CloseAMSOpportunity()
         lastPestilenceCast = 0
+        pestByTarget={}
+        diseaseClock={}
         talents.erwAt,talents.dragonAt,talents.tapAttempt=nil,nil,nil
         lastTargetGUID = UnitExists("target") and UnitGUID("target") or nil
         dftdCastThisWall = false
@@ -1056,6 +1153,56 @@ Manager:SetScript("OnEvent", function(_, evt)
 end)
 
 
+-- 普通输出统一预留下一次传染所需的符文。给冰邪配对、死亡符文替代和凋零分别算成本。
+-- 这里不改变符文快照，免费凛风、急救与收尾仍看真实资源。
+function FN.ProtectRunes(s)
+    s.lastBlood,s.holdPair,s.saveIce,s.savePlague=false,false,false,false
+    if s.finish or not s.diseaseWorth or s.minDisease<=0 or not s.inMeleeRange then return end
+    local cd=s.r.cd
+    local one=s.BRune+s.DRune
+    local margin=math.max(2,1.5+s.CastWindow)
+    local frostLate=s.FRune==1 and math.max(cd[3],cd[4])-s.GCD+margin>=s.FrostFeverDur
+    local unholyLate=s.URune==1 and math.max(cd[5],cd[6])-s.GCD+margin>=s.BloodPlagueDur
+    s.saveIce,s.savePlague=frostLate,unholyLate
+    local canRefresh=s.pestCanRefresh and math.max(s.nextBlood,s.PestilenceCD)+s.CastWindow<s.minDisease
+    local deathCost=(s.FRune==0 and 1 or 0)+(s.URune==0 and 1 or 0)
+    if canRefresh and s.minDisease<10+margin then
+        local nextSlot=999
+        for i=1,6 do
+            if (s.r.kind[i]==1 or s.r.kind[i]==4) and not s.r.active[i] then
+                nextSlot=math.min(nextSlot,cd[i]-s.GCD)
+            end
+        end
+        if nextSlot+margin>=s.minDisease then
+            s.lastBlood=one==1
+            -- 下一枚血槽赶不上时，双死湮没也不能花掉最后一枚。
+            s.holdPair=deathCost>0 and one<=deathCost
+            if s.lastBlood then s.BloodStrikeCD,s.BloodBoilCD=999,999 end
+            if one<=deathCost+1 then s.DeathDecayCD=999 end
+        end
+    elseif not canRefresh and s.minDisease<10+margin then
+        -- 没有把握用传染续病时，不消耗最后的补病资源。分流成功后下一帧重新评估。
+        local needsDeath=(s.FRune==0 and math.min(cd[3],cd[4])-s.GCD+margin>=s.FrostFeverDur)
+            or (s.URune==0 and math.min(cd[5],cd[6])-s.GCD+margin>=s.BloodPlagueDur)
+        if frostLate or unholyLate or needsDeath then
+            s.holdPair=true
+            s.DeathDecayCD=999
+            if needsDeath and s.BRune==0 then
+                s.BloodStrikeCD,s.BloodBoilCD=999,999
+                s.pestCanSpread,s.pestUseful=false,s.pestCanRefresh
+            end
+        end
+    end
+    if s.holdPair then
+        s.ObliterateCD,s.obNow=999,false
+        if not FN.RimeFor(s.r) then s.HowlingBlastCD=999 end
+    end
+    -- 铜墙也会消耗冰或死亡符文。无替代资源时先保病，下一帧按实际符文重新评估。
+    if (s.lastBlood and s.FRune==0) or (not canRefresh and s.holdPair and (frostLate or s.FRune==0)) then
+        s.readyWall,s.autoUnbreakArmor=false,false
+    end
+end
+
 -- 每次评估只读取一次符文、冷却和首领状态。各流派复用自己的快照，事件状态保留在本文件。
 -- Prepare 直接返回必须优先执行的动作（战前、打断、保命）。否则交给对应流派排序。
 local function cfg(k) return LiuyueChrono:GetSpecConfig(k) end
@@ -1069,7 +1216,7 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     local pack=FN.Wave(now)
     local enc=FN.Encounter()
     local p7=(enc>=649 and enc<=662) or enc==3762
-    local AOECount=p7 and pack.count or APL:GetEnemyCountRaw(10) or 1
+    local AOECount=(p7 or packBoss[enc]) and pack.count or APL:GetEnemyCountRaw(10) or 1
     -- 山猫(哈尔拉兹, ZAM4, 1192)场景门（09-24 WCL定案）：铜墙/起手不延迟，只憋冰龙等灵体；
     -- 白霜凛风窗外一发不放(憋6-11s)、窗内等杀戮机器一起兑现；杀戮机器窗外照常被冰打吃掉。
     -- 灵体窗 = AOECount≥2（本体+灵体）；识别走目标名+场扫，不依赖策略表。
@@ -1078,7 +1225,8 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     local sceneHoldKM = false
     do
         local tnameL = UnitExists("target") and UnitName("target") or ""
-        if tnameL == "哈尔拉兹" or tnameL == "山猫之灵" or SceneFindUnit("哈尔拉兹") then
+        if (tnameL == "哈尔拉兹" or tnameL == "山猫之灵" or SceneFindUnit("哈尔拉兹"))
+            and FN.SceneEnabled(1192,"哈尔拉兹") then
             local combatTimeL = combatStartTime and (GetTime() - combatStartTime) or 0
             local windowOpen = (AOECount or 0) >= 2
             -- 冰龙门：≥10秒且灵体在场放行；兜底 ≥50秒 或 本体TTD≤30（防最后一次分裂后憋到死）
@@ -1107,7 +1255,7 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     local isTwin = FN.IsTwinValkyr()  -- 双子瓦格里：twinRime 白霜协同专用门控
     local inBossFight = APL:IsBossFight() or isHeroDummy
     local isCurrentTargetBoss = FN.IsCurrentTargetBoss() or isHeroDummy
-    local inMeleeRange = UnitExists("target") and (IsSpellInRange(Util.SpellName(ID.BloodStrike) or "鲜血打击", "target") == 1)
+    local inMeleeRange = FN.MeleeRange()
 
     local autoBurst = cfg("autoBurst")
     local autoDnD = cfg("autoDnD")
@@ -1132,9 +1280,9 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     -- 场景名单结论先算：单体强制表（山猫等）优先于 AOE 强制表，与改前外层 if 同序；
     -- GetAOEMode 统一表达优先级「场景 > 按键 > 智能」，不再靠包裹位置维持。
     local sceneMode = nil
-    if IsInSingleTargetForceList() then
+    if IsInSingleTargetForceList() and (isHeroDummy or FN.SceneEnabled(enc,UnitName("target"))) then
         sceneMode = "single"
-    elseif IsInAOEForceList() then
+    elseif IsInAOEForceList() and FN.SceneEnabled(enc,UnitName("target")) then
         sceneMode = "aoe"
     end
     local aoMode = LiuyueChrono:GetAOEMode(sceneMode)
@@ -1151,7 +1299,12 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     elseif aoMode == "smart" then
         useAOE = smartAOE and (AOECount >= SHULIANG)
     end
+    if aoMode=="smart" and isCurrentTargetBoss then
+        if singleBoss[enc] then useAOE=false end
+        if noGround[enc] or (packBoss[enc] and AOECount<5) then autoDnD=false end
+    end
     if pack.unsafe then useAOE=false end
+    if bombMinimum[enc] and pack.count<bombMinimum[enc] then useBombs=false end
     local dense=useAOE and (AOECount>=3 or (aoMode=="aoe" and AOECount>=2))
     -- 两目标保留湮没，免费凛风和传染照常。多人波次才考虑花整套符文铺地。
     local spreadWave = useAOE and AOECount>=2 and pack.count>=2
@@ -1179,7 +1332,8 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     local ArmyCD = CS:GetSpellCD(ID.Army) or 0
     local skills=LiuyueChrono.RotationSkills
     if not learned.tap then BloodTapCD=999 end
-    if not learned.pest then PestilenceCD=999 end
+    local pestMode=cfg("pestilenceMode") or "auto"
+    if pestMode=="off" or not learned.pest then PestilenceCD=999 end
     if skills and skills.Allowed then
         if not skills.Allowed(plan,ID.FrostWyrm) then autoDFTD=false end
         if not skills.Allowed(plan,ID.UnbreakArmor) then autoUnbreakArmor=false end
@@ -1202,9 +1356,9 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
         pofCDReal = math.max(UnbreakArmorCD, LastUnbreakArmorTime + 60 - now - GCD)
     end
 
-    -- 哨兵防御：疾病存在但时间未知时按 5 秒算（接近阈值，优先传染刷新）
-    local FrostFeverDur = math.max(0, Util.Remain(CS:GetDebuff("target", ID.FrostFever, "HARMFUL|PLAYER"), 5) - GCD)
-    local BloodPlagueDur = math.max(0, Util.Remain(CS:GetDebuff("target", ID.BloodPlague, "HARMFUL|PLAYER"), 5) - GCD)
+    -- 时间未知不能每帧都当作还剩 5 秒。按当前目标最近一次明确的到期时间递减。
+    local FrostFeverDur = FN.DiseaseLeft(ID.FrostFever,now,GCD)
+    local BloodPlagueDur = FN.DiseaseLeft(ID.BloodPlague,now,GCD)
     local minDisease = math.min(FrostFeverDur, BloodPlagueDur)
     -- 疾病维护 TTD 门控：目标即将死亡（剩余存活 ≤ 疾病剩余+1.5 秒）就不再花 GCD 补病/传染
     local ttdNow = Util.TargetDeadTime()
@@ -1222,7 +1376,8 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     if not ttdNow or ttdNow<=0 then ttdNow=9999 end
     local diseaseWorth = ttdNow>minDisease+1.5
     -- 传染最小间隔防抖：距上次传染不足 2.5 秒不重复推（避免双病都低于阈值时闪烁互抢）
-    local pestIntervalOK = lastPestilenceCast==0 or (now - lastPestilenceCast) >= 2.5
+    local lastOnTarget=pestByTarget[UnitGUID("target")]
+    local pestIntervalOK = not lastOnTarget or now-lastOnTarget>=2.5
 
     -- 铜墙 buff 剩余与 CD
     local pofRemain = math.max(0, Util.Remain(CS:GetBuff("player", ID.UnbreakArmor, "HELPFUL|PLAYER"), 0))
@@ -1233,9 +1388,12 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     -- 符文状态表（GetRuneState：每槽 CD/类型/就绪+就绪宽限；计数由表派生）
     local r = FN.GetRuneState()
     local BRune, FRune, URune, DRune = r.blood, r.frost, r.unholy, r.death
-    local pestReady = inMeleeRange and PestilenceCD <= CastWindow and BRune + DRune >= 1
+    -- 下一次允许按键的时刻才是传染要用的符文快照。保留其它技能的实时计数。
+    local nextBlood=FN.NextBlood(r,GCD)
+    local readyInTime=math.max(PestilenceCD,nextBlood)
+    local pestReady = inMeleeRange and readyInTime<=CastWindow and readyInTime<minDisease
     local pestCanRefresh=hasDiseaseGlyph and PestilenceCD<999 and diseaseWorth and minDisease>0 and not pack.unsafe
-    local pestCanSpread=spreadWave and minDisease>0
+    local pestCanSpread=pestMode=="auto" and PestilenceCD<999 and spreadWave and minDisease>0 and not pack.unsafe
     local pestUseful=pestCanRefresh or pestCanSpread
     local PestilenceThreshold=CHUANRAN_MANUAL
     if PestilenceThreshold<=0 then
@@ -1262,6 +1420,9 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     local dragonEligible = autoDFTD and burstOK and inMeleeRange and not (hasPoFBuff and dftdCastThisWall)
     -- 以本次公共冷却结束为准。龙喷能赶上这轮铜墙才提前五秒留能。
     local wallLeft = pofRemain-GCD
+    -- 小怪波尚未聚齐时只短等铜墙前六秒，绝不因为首领名单整场禁用龙喷。
+    if dragonMinimum[enc] and aoMode=="smart" and smartAOE and hasPoFBuff and wallLeft>14
+        and pack.count<dragonMinimum[enc] and not finish and remain>12 then sceneHoldDFTD=true end
     local pending=dragonEligible and not sceneHoldDFTD and hasPoFBuff
         and FrostWyrmCD<=5 and FrostWyrmCD<wallLeft
     local dftdNeedsRecovery=pending and RunicPower<40 and (FrostWyrmCD<=CastWindow or wallLeft<=10)
@@ -1412,16 +1573,26 @@ local function Prepare(s, policy, plan, build, fsCost, learned)
     s.FrostFeverDur, s.BloodPlagueDur, s.minDisease, s.diseaseWorth = FrostFeverDur, BloodPlagueDur, minDisease, diseaseWorth
     s.pestCanRefresh, s.pestCanSpread, s.pestReady, s.pestIntervalOK = pestCanRefresh, pestCanSpread, pestReady, pestIntervalOK
     s.pestUseful, s.pestThreshold, s.PestilenceCD = pestUseful, PestilenceThreshold, PestilenceCD
+    s.nextBlood,s.pestMode,s.manualPest=nextBlood,pestMode,CHUANRAN_MANUAL>0
+    s.isBlood=policy==Core.Blood
     s.readyWall, s.hasPoFBuff, s.pofReady, s.pofRemain = readyWall, hasPoFBuff, pofReady, pofRemain
     s.dragonEligible, s.dftdNeedsRecovery, s.KillingMachineDur = dragonEligible, dftdNeedsRecovery, KillingMachineDur
     s.enableBossOpener, s.autoUnbreakArmor, s.autoDFTD, s.autoEmpowerRune = enableBossOpener, autoUnbreakArmor, autoDFTD, autoEmpowerRune
-    s.autoArmy, s.autoDnD, s.useBombs, s.enableDeathStrikeHeal, s.deathStrikeThreshold = autoArmy, autoDnD, useBombs, enableDeathStrikeHeal, deathStrikeThreshold
+    s.autoArmy, s.autoDnD, s.enableDeathStrikeHeal, s.deathStrikeThreshold = autoArmy, autoDnD, enableDeathStrikeHeal, deathStrikeThreshold
+    s.useBombs=useBombs and burstOK and isCurrentTargetBoss and inMeleeRange and not pack.unsafe
+        and not s.protectDragon and (finish or minDisease>PestilenceThreshold)
     s.IcyTouchCD, s.PlagueStrikeCD, s.BloodStrikeCD = IcyTouchCD, PlagueStrikeCD, BloodStrikeCD
     s.UnbreakArmorCD, s.BloodTapCD, s.EmpowerRuneCD = UnbreakArmorCD, BloodTapCD, EmpowerRuneCD
     s.FrostWyrmCD, s.FrostStrikeCD, s.ObliterateCD = FrostWyrmCD, FrostStrikeCD, ObliterateCD
     s.HowlingBlastCD, s.hbCDRaw, s.BloodBoilCD = HowlingBlastCD, hbCDRaw, BloodBoilCD
     s.DeathDecayCD, s.DeathStrikeCD, s.WinterHornCD = DeathDecayCD, DeathStrikeCD, WinterHornCD
     s.ArmyCD, s.RaiseDeadCD = ArmyCD, RaiseDeadCD
+    FN.ProtectRunes(s)
+    if s.holdPair then
+        -- 旧副本的严格序列有直接返回湮没的步骤，不能绕过预留。
+        if midSeq and (midSeq[midSeqStep]==ID.Obliterate or midSeq[midSeqStep]==WAIT_OB) then StopMidSeq() end
+        s.useBombs=false
+    end
 end
 
 -- 下列函数只处理一个决策环节。返回 nil 时由血冰或邪冰继续选择下一项。
@@ -1433,20 +1604,22 @@ end
 
 function Core.RescueDisease(s)
     -- 避免在主目标疾病即将中断、或刚好有资源可以接龙时，用装备挤掉技能。
-    if s.inMeleeRange and s.pestCanRefresh and s.minDisease<=2.5 and s.pestReady and (s.pestIntervalOK or primaryPestMiss)
+    local urgent=s.isBlood and not s.manualPest and 3.2 or 2.5
+    if s.inMeleeRange and s.pestCanRefresh and s.minDisease<=urgent and s.pestReady and (s.pestIntervalOK or primaryPestMiss)
         and not primaryPestPending and not s.finish then return ID.Pestilence end
     -- 先安排最早到期的疾病。符文系统有时把等符文的时间直接报成传染冷却。
     if not s.finish and s.inMeleeRange and not primaryPestPending and s.minDisease>0 and s.diseaseWorth then
-        local nextBlood=math.min(s.Rune1CD,s.Rune2CD)
+        local nextBlood=s.nextBlood
         local refresh=s.pestCanRefresh and s.PestilenceCD<999 and (s.pestIntervalOK or primaryPestMiss)
         if refresh and s.pestReady and (primaryPestMiss or s.minDisease<=math.max(2.5,s.pestThreshold)
             and LastBloodTapTime>0 and s.now-LastBloodTapTime<2) then
             return ID.Pestilence
         end
         -- 下一枚血符文马上转好，但再打一发填充会占掉最后一次续病机会。
-        if refresh and s.BRune+s.DRune==0 and s.minDisease<1.5+s.CastWindow
-            and nextBlood+s.CastWindow<s.minDisease and s.PestilenceCD<=nextBlood+s.CastWindow then
-            if nextBlood<=s.CastWindow then return ID.Pestilence end
+        local waitFor=math.max(nextBlood,s.PestilenceCD)
+        if refresh and (s.minDisease<1.5+s.CastWindow or (s.minDisease<=urgent and waitFor<0.5))
+            and waitFor+s.CastWindow<s.minDisease then
+            if s.pestReady then return ID.Pestilence end
             if not (s.spent and s.burstOK and s.autoEmpowerRune and s.EmpowerRuneCD<=s.CastWindow and s.hasPoFBuff) then
                 return ID.StartAttack
             end
@@ -1459,13 +1632,11 @@ function Core.RescueDisease(s)
         end
         -- 无雕文、禁止传染或分流来不及，保留冰邪符文给短病。
         if s.minDisease<=4.5 and (not s.pestCanRefresh or s.PestilenceCD>=999
-            or (s.BRune+s.DRune==0 and nextBlood+s.CastWindow>=s.minDisease and not (s.spent and s.burstOK
+            or (not s.pestReady and math.max(nextBlood,s.PestilenceCD)+s.CastWindow>=s.minDisease and not (s.spent and s.burstOK
                 and s.autoEmpowerRune and s.EmpowerRuneCD<=s.CastWindow and s.hasPoFBuff))) then
             -- 当前这枚是最后一枚可用符文，另一枚回转赶不上时，最多额外提前一个公共冷却。
-            local needIce=s.FrostFeverDur<=3 or (not s.pestCanRefresh and s.FrostFeverDur<=4.5 and s.FRune==1
-                and s.DRune==0 and math.max(s.r.cd[3],s.r.cd[4])-s.GCD+s.CastWindow>=s.FrostFeverDur)
-            local needPlague=s.BloodPlagueDur<=3 or (not s.pestCanRefresh and s.BloodPlagueDur<=4.5 and s.URune==1
-                and s.DRune==0 and math.max(s.r.cd[5],s.r.cd[6])-s.GCD+s.CastWindow>=s.BloodPlagueDur)
+            local needIce=s.FrostFeverDur<=3 or (s.FrostFeverDur<=4.5 and s.saveIce)
+            local needPlague=s.BloodPlagueDur<=3 or (s.BloodPlagueDur<=4.5 and s.savePlague)
             local ice=needIce and s.IcyTouchCD<=s.CastWindow and s.FRune+s.DRune>0
             local plague=needPlague and s.PlagueStrikeCD<=s.CastWindow and s.URune+s.DRune>0
             if ice and (not plague or s.FrostFeverDur<=s.BloodPlagueDur) then return ID.IcyTouch end
@@ -1585,7 +1756,8 @@ function Core.Opener(s)
             BloodTapCD=s.BloodTapCD, EmpowerRuneCD=s.EmpowerRuneCD, ob=s.obNow,
             blast=FN.CanHowlingBlast(s.r,s.HowlingBlastCD<=s.CastWindow),
             CastWindow=s.CastWindow, hasPoFBuff=s.hasPoFBuff, spent=s.spent, powerMax=s.RunePowerMax,
-            pestUseful=s.pestUseful, pestReady=s.pestReady and s.pestIntervalOK and not primaryPestPending,
+            pestUseful=(s.dense and s.pestCanSpread) or (not s.dense and s.pestCanRefresh),
+            pestReady=s.pestReady and s.pestIntervalOK and not primaryPestPending,
             sceneHoldDFTD=s.sceneHoldDFTD, autoDFTD=s.dragonEligible, autoEmpowerRune=s.autoEmpowerRune,
         })
         if openerID then return openerID end
@@ -1791,7 +1963,7 @@ end
 
 function Core.StartWallCombo(s)
     -- OB_BT_PE 隐藏严格序列：铜墙内+1/2槽死符文就绪+分流就绪 → 湮没→分流→传染
-    if not s.p7 and s.pestCanRefresh and s.burstOK and not midSeq and s.hasPoFBuff
+    if not s.p7 and not s.holdPair and s.pestCanRefresh and s.burstOK and not midSeq and s.hasPoFBuff
         and s.r.kind[1]==4 and s.r.kind[2]==4
         and s.r.active[1] and s.r.active[2] and s.BloodTapCD<=s.CastWindow then
         FN.StartMidSeq("OB_BT_PE", { ID.Obliterate, ID.BloodTap, ID.Pestilence })
@@ -1887,6 +2059,7 @@ function Core.DumpPower(s)
 end
 
 function Core.CanSpendDeath(s)
+    if s.holdPair then return false end
     return not s.pestCanRefresh or s.BRune>0 or s.minDisease>=11.5
         or (s.Rune1CD>0 and s.Rune1CD+1.5<s.minDisease) or (s.Rune2CD>0 and s.Rune2CD+1.5<s.minDisease)
 end
@@ -1995,11 +2168,22 @@ end
 -- 每轮只解析一次方案。手选直接传入对应流派，自动识别时使用当前天赋。
 -- 混合天赋沿用血冰起手和通用的 5 秒续病阈值。
 function Core.Evaluate(policy)
+    Core.bombAt,Core.lastState=nil,nil
     local plan = LiuyueChrono.Registry.ResolveActivePlan()
     local build, fsCost, learned = FN.Profile(plan)
     if not policy then policy = build=="unholy" and Core.Unholy or Core.Blood end
     local s = policy.state
-    return Prepare(s, policy, plan, build, fsCost, learned) or Core.LastDragon(s) or policy.Priority(s)
+    local urgent=Prepare(s, policy, plan, build, fsCost, learned)
+    if urgent then return urgent end
+    local action=Core.LastDragon(s) or policy.Priority(s)
+    Core.lastState,s.lastPlan,s.lastAction=s,plan,action
+    if s.useBombs then Core.bombAt,Core.bombTarget=s.now,UnitGUID("target") end
+    return action
+end
+
+-- 推荐出口的「炸弹+填充」也必须是同一轮、同一首领已放行的炸弹。
+function Core.AllowBomb()
+    return Core.bombAt and GetTime()-Core.bombAt<0.1 and Core.bombTarget==UnitGUID("target")
 end
 
 local function GetNextSpell()
@@ -2026,8 +2210,8 @@ local FROST_DK_ACTIONS = {
     {51411, "spell", "凛风冲击"},
     -- 铜墙铁壁提到种族行之前（09-20）：核心 /cast 必须先于任何可能吃 GCD 的种族行，否则铜墙静默失败自我复现。
     {51271, "macro", "/cqs\n/cast 铜墙铁壁\n" .. BURST_RACIAL_LINES .. "\n/cast 黑锋冰寒"},
-    -- 起手爆发宏（用户定稿）：活力分流+铜墙同开，四种族特长补齐，双炸弹先热力后萨隆邪铁（分流不占GCD，宏内先行）
-    {-7103, "macro", "/cast 活力分流\n/cast 铜墙铁壁\n" .. BURST_RACIAL_LINES .. "\n/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹"},
+    -- 分流与铜墙同开。炸弹走独立席位，避免在未聚怪或需要保病时被组合宏抢放。
+    {-7103, "macro", "/cast 活力分流\n/cast 铜墙铁壁\n" .. BURST_RACIAL_LINES},
     {45529, "spell", "活力分流"},
     {-7104, "macro", "/cancelaura 活力分流"},
     {-7105, "macro", "/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹"},
@@ -2093,8 +2277,6 @@ RebuildSigilDanceMacros()
 -- 手套仅由独立席位 -7107 使用，避免铜墙未成功时提前进入冷却。
 -- 安全侧 ActionList 是注入快照，本函数只改非安全侧条目，脱战由调用方触发 ReinjectActions 重注入生效。
 RebuildBurstMacros = function()
-    local bombs  = LiuyueChrono:IsBombsEnabled()
-        and "\n/use 通用热力工程炸药\n/use [@player] 萨隆邪铁炸弹" or ""
     -- 铜墙铁壁开关在推荐前判断。
     local unbreak = "/cast 铜墙铁壁\n" -- 循环通过开关控制整条席位，避免战斗中开关变化后留下空宏。
     -- 核心 /cast（铜墙铁壁 / 符文武器增效）一律提到种族行之前（09-20）：/use 物品与多数种族不占 GCD，
@@ -2102,7 +2284,7 @@ RebuildBurstMacros = function()
     local rb = LiuyueChrono:GetConfig("auxRacial")~=false and GetRacialBurst()
     local raceLine=rb and ("/cast "..rb.name.."(种族特长)") or ""
     local pofText   = "/cqs\n" .. unbreak .. raceLine .. (HAS_BLACKBLADE and "\n/cast 黑锋冰寒" or "")
-    local burstText = "/cast 活力分流\n" .. unbreak .. raceLine .. bombs
+    local burstText = "/cast 活力分流\n" .. unbreak .. raceLine
     local erwText   = "/cast 符文武器增效\n" .. raceLine .. "\n/startattack"
         .. (HAS_BLACKBLADE and "\n/cast 黑锋冰寒" or "")
     for _, action in ipairs(FN.ActiveActionEntries()) do
@@ -2163,6 +2345,7 @@ LiuyueChrono:RegisterRotation("frost_dk", {
             deathStrikeThreshold = 60,
             bossOnlyBurst = true,
             enableBossOpener = true,
+            pestilenceMode = "auto",
             pestilenceHold = 0,
             aoeCount = 2,
             smartAOE = true,
@@ -2221,7 +2404,7 @@ LiuyueChrono:RegisterRotation("frost_dk", {
             useBombs = {
                 type = "toggle",
                 name = "自动炸弹",
-                desc = "起手完整爆发宏附带工程炸药与萨隆邪铁炸弹；独立开关，取消勾选即不投弹（切换后即时重建宏生效）",
+                desc = "仅首领战使用。优先续病与龙喷，指定首领等小怪聚齐，拆解者等心脏。关闭后组合宏也不投弹。",
                 order = 2.7,
                 get = function() return LiuyueChrono:GetSpecConfig("useBombs") ~= false end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useBombs", v) ApplyBurstMacroChange() end,
@@ -2237,7 +2420,7 @@ LiuyueChrono:RegisterRotation("frost_dk", {
             autoDnD = {
                 type = "toggle",
                 name = "自动枯萎凋零",
-                desc = "AOE 时自动铺凋零（疾病剩余充裕才铺）",
+                desc = "双病和符文充裕时铺凋零。智能群体按首领和有效近身人数判断，强制群体仍保留控怪与续病保护。",
                 order = 3,
                 get = function() return LiuyueChrono:GetSpecConfig("autoDnD") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("autoDnD", v) end,
@@ -2304,10 +2487,20 @@ LiuyueChrono:RegisterRotation("frost_dk", {
                 name = "【判断阈值】",
                 order = 7.6,
             },
+            pestilenceMode = {
+                type = "select", name = "传染", order = 7.65,
+                desc = "续病需要大疾病雕文。仅续病时不为扩散单独施放，传染本身仍会波及周围。附近有受控或未参战敌人时改用冰触、暗打。",
+                values = {auto="续病与扩散", refresh="仅主目标续病", off="关闭", __order={"auto","refresh","off"}},
+                get = function()
+                    local mode=LiuyueChrono:GetSpecConfig("pestilenceMode")
+                    return (mode=="off" or mode=="refresh") and mode or "auto"
+                end,
+                set = function(_,v) LiuyueChrono:SetSpecConfig("pestilenceMode",v) end,
+            },
             pestilenceHold = {
                 type = "range",
                 name = "传染续病阈值",
-                desc = "0 表示自动。血冰 4 秒，邪冰长病 3 秒、短病 4 秒，混合天赋 5 秒。手动设置优先，单体续病需要疾病雕文。",
+                desc = "0 为自动。血冰 4 秒，邪冰长病 3 秒、短病 4 秒，混合天赋 5 秒。手动值控制常规续病。符文即将用尽时会提前保病。施放方式在「技能与宏」的传染卡上选择。",
                 min = 0, max = 8, step = 1,
                 order = 7.7,
                 get = function() return LiuyueChrono:GetSpecConfig("pestilenceHold") or 0 end,

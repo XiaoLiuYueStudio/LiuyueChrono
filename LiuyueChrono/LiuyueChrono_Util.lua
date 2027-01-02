@@ -21,6 +21,11 @@ LiuyueChrono.Util = Util
 -- 全局降下限会一次性改变所有近战专精的补 dot/buff 时机，须逐个专精显式选择。
 -- ============================================================
 function Util.CastWindow(floor)
+    -- 显式传 0 的循环跟随客户端真实窗口。保留其他专精已有的下限。
+    if floor == 0 and C_Spell and C_Spell.GetSpellQueueWindow then
+        local ok, ms = pcall(C_Spell.GetSpellQueueWindow)
+        if ok and type(ms) == "number" and ms >= 0 then return ms / 1000 end
+    end
     return math.max((tonumber(GetCVar("SpellQueueWindow")) or 400) / 1000, floor or 0.4)
 end
 
@@ -456,16 +461,17 @@ end
 --   heartUnit 消失，若无此锁存会误判回「心脏前」把剩余战斗爆发全死压（2026-10-18 修复）。
 local xtHeartEverSeen = false
 
-function Util.SceneBurstOK()
+function Util.SceneBurstOK(unit)
+    unit = unit or "target"
     local v2 = LiuyueChrono.V2
     local burst = v2 and v2.Burst
-    if burst and not burst:AllowedOnTarget() then return false end
+    if burst and not burst:AllowedOnTarget(unit) then return false end
     local APL = LiuyueChrono.APL
     local BS = LiuyueChrono.BossStrats
     -- 小怪名直接压制（不依赖 ENCOUNTER_START 是否已 firing / Boss战判定）：
     -- 基尔加丹起始 3 个虚空使者当小怪处理，切到 Boss 本体前禁爆发（2026-09-05 实测泄漏修复）
     if BS and BS.BurstHoldAddNames then
-        local tName = UnitName("target") or ""
+        local tName = UnitName(unit) or ""
         if tName ~= "" and BS.BurstHoldAddNames[tName] then return false end
     end
     -- XT-002(747) 心脏场景门控（2026-10-13 公共化全职业生效；2026-10-18 修心脏打完后死压 bug）
@@ -474,7 +480,7 @@ function Util.SceneBurstOK()
     --   心脏打完后(xtHeartEverSeen 且 heartUnit 消失)：恢复正常爆发——时光服心脏只暴露一次，之后近2分钟
     --     战斗若继续压制会把第二轮冰脉/爆发全憋死（实测 01:39 心脏后开第二轮冰脉）
     local HEART_NAME = "拆解者之心"
-    local xtName = UnitName("target") or ""
+    local xtName = UnitName(unit) or ""
     local xtEnc = LiuyueChrono.currentEncounterID or 0
     local heartUnit = Util.FindUnitByName(HEART_NAME)
     if not UnitAffectingCombat("player") then xtHeartEverSeen = false end  -- 脱战重置锁存（防跨战斗污染）
@@ -498,11 +504,13 @@ function Util.SceneBurstOK()
     end
     if not (APL and APL.IsBossFight and APL:IsBossFight()) then return not burstGateBlocked() end
     if not (BS and BS.GetStrategy) then return not burstGateBlocked() end
-    local strategy = BS:GetStrategy(UnitName("target") or "", LiuyueChrono.currentEncounterID or 0)
+    local strategy = BS:GetStrategy(UnitName(unit) or "", LiuyueChrono.currentEncounterID or 0)
     -- burstNeedsBossTarget：Boss战内目标是Boss级单位才放行（与敏锐贼语义一致）；
     -- 移除旧 TargetDeadTime<=20 兜底：小怪血薄实测死亡预测很快<20秒，兜底反而把爆发放行到小怪身上
     if strategy and strategy.burstNeedsBossTarget then
-        return APL:IsTargetBossUnit() and not burstGateBlocked()
+        local boss = unit == "target" and APL:IsTargetBossUnit()
+            or (unit ~= "target" and burst and burst:IsVerifiedTarget(unit))
+        return boss and not burstGateBlocked()
     end
     return not burstGateBlocked()
 end

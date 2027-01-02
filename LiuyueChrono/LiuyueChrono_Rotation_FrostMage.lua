@@ -390,7 +390,7 @@ local function FrostNear()
 end
 
 function LiuyueChrono.FrostState()
-    local win, gcd = Util.CastWindow(), CS:GetSpellCD(S.GCD)
+    local win, gcd = Util.CastWindow(0), CS:GetSpellCD(S.GCD)
     local fingers, fingerSeconds = GetFingersOfFrostInfo()
     local dfCD = FrostCD(S.DeepFreeze, gcd)
     local skills = LiuyueChrono.RotationSkills
@@ -523,7 +523,7 @@ local function GetNextSpell()
     end
     local FV = FrostVariant()      -- 变体数据层（近战冰/远程冰能力位）
     local GCD = CS:GetSpellCD(S.GCD)
-    local CastWindow = Util.CastWindow()
+    local CastWindow = Util.CastWindow(0)
     local inCombat = UnitAffectingCombat("player")
     local isBoss = APL:IsBossFight()
     local manaPercent = Util.ManaPercent()
@@ -963,7 +963,7 @@ local FROST_MAGE_ACTIONS = {
     -- 主打技能宏挂 /petattack：每次施放同步命令水元素攻击玩家目标，
     -- 旧版水元素无攻击指令常打别的目标（08-26 用户反馈）
     {133, "macro", "/cast 火球术"},
-    {42842, "macro", "#showtooltip 寒冰箭\n/startattack\n/cast 寒冰箭\n/petattack\n/cqs"},
+    {42842, "macro", "#showtooltip 寒冰箭\n/startattack\n/cast 寒冰箭\n/petattack"},
     {42914, "macro", "/startattack\n/cast 冰枪术\n/petattack"},
     {44572, "macro", "/startattack\n/cast 深度冻结"},
     {47610, "macro", "/startattack\n/cast 霜火之箭\n/petattack"},
@@ -992,18 +992,18 @@ local FROST_MAGE_ACTIONS = {
     {-219,   "macro", "/use 狂野魔法药水"},
     {-221, "macro", "/startattack\n/use 不灭药水"},
     {-222, "macro", "/startattack\n/use 狂野魔精药水"},
-    {-33312, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 法力青玉\n/cast 寒冰箭\n/petattack\n/cqs"},
+    {-33312, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 法力青玉\n/cast 寒冰箭\n/petattack"},
     -- 【11-14 用户方案】炸弹 + 寒冰箭合并席位：炸弹能放就顺手丢，放不出来也照样读寒冰箭，
     --   避免"推荐炸弹 → 按了没反应 → 等熔断/停推"造成的 1~2 秒发呆（嗜血期尤其亏）。
-    {-33400, "macro", "#showtooltip 寒冰箭\n/startattack\n/use [@cursor] 萨隆邪铁炸弹\n/cast 寒冰箭\n/cqs"},
+    {-33400, "macro", "#showtooltip 寒冰箭\n/startattack\n/use [@cursor] 萨隆邪铁炸弹\n/cast 寒冰箭"},
     -- 低蓝变体：炸弹 + 寒冰箭 + 法力青玉（物品不占 GCD，顺带回蓝）
-    {-33401, "macro", "#showtooltip 寒冰箭\n/startattack\n/use [@cursor] 萨隆邪铁炸弹\n/use 法力青玉\n/cast 寒冰箭\n/cqs"},
+    {-33401, "macro", "#showtooltip 寒冰箭\n/startattack\n/use [@cursor] 萨隆邪铁炸弹\n/use 法力青玉\n/cast 寒冰箭"},
     -- 【11-14 用户方案】药水 + 寒冰箭合并席位：喝得下去就喝，喝不下去（CD/以喝过/没带）
     --   也照样读寒冰箭，不会因为"推荐药水按了没反应"发呆。
-    {-33402, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 速度药水\n/cast 寒冰箭\n/cqs"},
-    {-33403, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 狂野魔法药水\n/cast 寒冰箭\n/cqs"},
-    {-33404, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 不灭药水\n/cast 寒冰箭\n/cqs"},
-    {-33405, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 狂野魔精药水\n/cast 寒冰箭\n/cqs"},
+    {-33402, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 速度药水\n/cast 寒冰箭"},
+    {-33403, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 狂野魔法药水\n/cast 寒冰箭"},
+    {-33404, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 不灭药水\n/cast 寒冰箭"},
+    {-33405, "macro", "#showtooltip 寒冰箭\n/startattack\n/use 狂野魔精药水\n/cast 寒冰箭"},
 }
 
 -- ============================================================
@@ -1069,10 +1069,10 @@ local function RebuildFrostMageGloveMacro()
     local burstInsert = inBurst and gloveOn and "\n/use [combat] 10" or ""
     local fillerPrefix = "#showtooltip 寒冰箭"
     local otherRacial = RefreshFrostRacial()
-    local mFiller = fillerPrefix .. "\n/startattack\n/cast 寒冰箭\n/petattack\n/cqs"
+    local mFiller = fillerPrefix .. "\n/startattack\n/cast 寒冰箭\n/petattack"
     local gem = AutoManaGem() and "\n/use 法力青玉" or ""
-    local mGem = fillerPrefix .. "\n/startattack" .. gem .. "\n/cast 寒冰箭\n/petattack\n/cqs"
-    local mBombGem = fillerPrefix .. "\n/startattack\n/use [@cursor] 萨隆邪铁炸弹" .. gem .. "\n/cast 寒冰箭\n/cqs"
+    local mGem = fillerPrefix .. "\n/startattack" .. gem .. "\n/cast 寒冰箭\n/petattack"
+    local mBombGem = fillerPrefix .. "\n/startattack\n/use [@cursor] 萨隆邪铁炸弹" .. gem .. "\n/cast 寒冰箭"
 
     local mBurst = "#showtooltip 冰冷血脉\n/cast 冰冷血脉" .. burstInsert .. gem
     -- 刷新默认快照（编辑器占位/恢复默认比对）+ 写回席位表（-300 回退到静态默认，使恢复默认生效）

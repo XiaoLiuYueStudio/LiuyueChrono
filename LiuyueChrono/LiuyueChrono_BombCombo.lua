@@ -91,7 +91,11 @@ BC.DEFS = DEFS
 BC.BOMB_SARON = 41119
 BC.BOMB_HEAT  = 42641
 
-local function BuildMacro(spell, bomb)
+-- 读条法系的填充宏保留客户端排好的下一发。近战与引导的宏维持各自原策略。
+local keepQueue = { elemental=true, fire_mage=true, balance=true,
+    affliction=true, demonology=true, destruction=true }
+
+local function BuildMacro(spell, bomb, specKey)
     local lines = { "#showtooltip " .. spell }
     if bomb == "heat" or bomb == "both" then
         lines[#lines + 1] = "/use 通用热力工程炸药"
@@ -100,7 +104,7 @@ local function BuildMacro(spell, bomb)
         lines[#lines + 1] = "/use [@cursor] 萨隆邪铁炸弹"
     end
     lines[#lines + 1] = "/cast " .. spell
-    lines[#lines + 1] = "/cqs"
+    if not keepQueue[specKey] then lines[#lines + 1] = "/cqs" end
     return table.concat(lines, "\n")
 end
 
@@ -150,7 +154,7 @@ function BC:Install()
                     nextPotionSeat = nextPotionSeat - 1
                     pactions[#pactions + 1] = { nextPotionSeat, "macro",
                         "#showtooltip " .. pdef.spell .. "\n/startattack\n/use " .. pot.item
-                        .. "\n/cast " .. pdef.spell .. "\n/cqs" }
+                        .. "\n/cast " .. pdef.spell .. (keepQueue[specKey] and "" or "\n/cqs") }
                     map[pot.seat] = nextPotionSeat
                 end
                 self.POTION_MAP[specKey] = map
@@ -173,11 +177,11 @@ function BC:Install()
                 def.seatId = fillerId
                 nextId = nextId - 1
                 def.comboId = nextId
-                actions[#actions + 1] = { def.comboId, "macro", BuildMacro(def.spell, def.bomb) }
+                actions[#actions + 1] = { def.comboId, "macro", BuildMacro(def.spell, def.bomb, specKey) }
                 if def.alt and def.alt.seatId then
                     nextId = nextId - 1
                     def.alt.comboId = nextId
-                    actions[#actions + 1] = { def.alt.comboId, "macro", BuildMacro(def.alt.spell, def.alt.bomb) }
+                    actions[#actions + 1] = { def.alt.comboId, "macro", BuildMacro(def.alt.spell, def.alt.bomb, specKey) }
                 end
                 LiuyueChrono._selfBombSpecs[specKey] = true
                 self.seats[specKey] = { filler = def.seatId, combo = def.comboId,
@@ -216,6 +220,10 @@ end
 -- 【换席位】推荐出口调用：推荐的正是该专精"填充席位"且炸弹可用 → 换成合并席位
 function BC:TrySwap(specKey, spellID)
     if not specKey or not spellID then return nil end
+    if specKey=="frost_dk" then
+        local frost=LiuyueChrono.FrostDK
+        if not (frost and frost.AllowBomb and frost.AllowBomb()) then return nil end
+    end
     if specKey=="retribution" and (spellID==35395 or spellID==-42641 or spellID==-41119) then
         local ret=LiuyueChrono.Rotations and LiuyueChrono.Rotations.retribution
         if ret and ret.AllowBomb and not ret.AllowBomb() then return nil end

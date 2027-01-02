@@ -18,9 +18,14 @@ end
 table.sort(actions, function(a, b) return a[1] < b[1] end)
 
 local function Decide()
-    if UnitChannelInfo("player") or UnitCastingInfo("player") then return end
+    if UnitChannelInfo("player") then return end
     if not UnitExists("target") or not UnitCanAttack("player", "target") or UnitIsDead("target") then return end
-    local gcd, window = CS:GetSpellCD(61304) or 0, Util.CastWindow()
+    local gcd, window = CS:GetSpellCD(61304) or 0, Util.CastWindow(0)
+    local casting = UnitCastingInfo("player")
+    if casting then
+        gcd = Util.GCDCover(gcd)
+        if not UnitAffectingCombat("player") or gcd > window then return end
+    end
     local function ready(id)
         local known = L.RotationSkills.Learned(names[id], id)
         return known and L.RotationSkills.Allowed(plan, id) and Util.CD(known, gcd) <= window
@@ -31,6 +36,8 @@ local function Decide()
     local mana = manaMax > 0 and UnitPower("player", 0) / manaMax or 0
     local _, stacks = CS:GetBuff("player", 36032, "HELPFUL")
     stacks = stacks or 0
+    -- 正在完成的奥冲尚未记入光环，读条末端按即将获得的一层选择飞弹。
+    if casting == names[S.blast] then stacks = math.min(4, stacks + 1) end
     local missileProc = (CS:GetBuff("player", 44401, "HELPFUL") or 0) > 0
     local arcanePower = (CS:GetBuff("player", S.power, "HELPFUL") or 0) > 0
     if not (L.MageMechanics and L.MageMechanics.hold) and UnitAffectingCombat("player") and APL:IsTargetBossUnit() and Util.SceneBurstOK()

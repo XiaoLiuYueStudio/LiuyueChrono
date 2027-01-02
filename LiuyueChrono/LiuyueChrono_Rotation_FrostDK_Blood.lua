@@ -33,6 +33,29 @@ function Blood.GetNextSpell()
     return Core.Evaluate(Blood)
 end
 
+-- 常规仍按 4 秒（或手填值）。只在最后一枚符文、铜墙和增效之间出现空档时提前刷新。
+local function earlyRefresh(s)
+    if s.finish or not s.pestCanRefresh or not s.pestReady or not s.pestIntervalOK
+        or Core.PestPending() or Core.InSequence() or s.minDisease>10 or s.minDisease<=s.pestThreshold
+        or s.BRune+s.DRune==0 then return end
+    local wall=s.burstOK and s.hasPoFBuff
+    local beforeEmpower=wall and s.autoEmpowerRune and s.EmpowerRuneCD<=s.CastWindow
+        and s.FRune+s.URune==0 and s.BRune+s.DRune==1 and s.RunicPower<=s.RunePowerMax-35
+    if beforeEmpower then return ID.Pestilence end
+    if s.manualPest or s.protectDragon then return end
+    -- 开墙前用一枚死符文续病，另一血槽马上到位且仍有完整冰邪对。
+    if s.burstOK and s.autoUnbreakArmor and not s.hasPoFBuff and s.pofReady<=1
+        and s.FRune+s.URune==4 and s.DRune>0 and math.max(s.Rune1CD,s.Rune2CD)<=1.5 then
+        return ID.Pestilence
+    end
+    if not s.lastBlood then return end
+    -- 不抢不耗死亡符文的湮没、免费凛风和已具备条件的龙喷。
+    if s.obNow or (Core.RimeFor(s.r) and s.HowlingBlastCD<=s.CastWindow) then return end
+    if s.minDisease>6 and s.permission and s.RunicPower>=s.RunePowerMax-10
+        and s.FrostStrikeCD<=s.CastWindow then return end
+    if wall or s.minDisease<6 or math.max(s.Rune1CD,s.Rune2CD)>=5 then return ID.Pestilence end
+end
+
 function Blood.Priority(s)
     local action = Core.FinishWall(s)
         or Core.RescueDisease(s)
@@ -44,6 +67,7 @@ function Blood.Priority(s)
         or Core.Dragon(s)
         or Core.Empower(s)
         or Core.Refresh(s)
+        or earlyRefresh(s)
         or Core.Spread(s)
     if action then return action end
 

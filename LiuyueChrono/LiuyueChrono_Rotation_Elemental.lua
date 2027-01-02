@@ -520,13 +520,12 @@ feFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 feFrame:SetScript("OnEvent", function(_, kind, ...)
     if kind=="PLAYER_TARGET_CHANGED" or kind=="GROUP_ROSTER_UPDATE" then
         probe=nil
-        if kind=="PLAYER_TARGET_CHANGED" then cycle.lavaWaitAt,cycle.lavaWaitGUID=nil,nil end
         return
     end
     if kind=="PLAYER_REGEN_ENABLED" then
         cycle.recallAt=combatStartTime and GetTime() or nil
         cycle.holdTotems,cycle.hexAt,cycle.hexGUID=nil,nil,nil
-        probe,cycle.lavaWaitAt,cycle.lavaWaitGUID=nil,nil,nil
+        probe=nil
         for id in pairs(samples) do samples[id]=nil end
         cycle.shockTarget,cycle.shockAt,cycle.boltAt=nil,nil,nil
         combatStartTime, pullSpellPower, feReadySince = nil, nil, nil
@@ -752,7 +751,7 @@ end
 
 local function GetNextSpell()
     local now = GetTime()
-    local window = Util.CastWindow()
+    local window = Util.CastWindow(0)
     local configured = LiuyueChrono
     local autoTotems = configured:GetSpecConfig("autoTotems") ~= false
     local allowFireTotem = autoTotems or configured:GetSpecConfig("fireTotemOnly")==true
@@ -908,17 +907,16 @@ local function GetNextSpell()
     local autoFlame = flameRank and (not skills or not skills.Allowed or skills.Allowed("elemental", S.FlameShock))
     local flameReady = autoFlame and ready(type(flameRank) == "number" and flameRank or S.FlameShock)
     local lavaKnown = Known(S.LavaBurst) and (not skills or not skills.Allowed or skills.Allowed("elemental",S.LavaBurst))
-    local lavaInstant = emInstant and lavaKnown and lavaCD <= window and (flame > lavaCD+flight or not autoFlame)
-    local lavaReady = lavaKnown and lavaCD <= window
+    -- lavaCD 已扣除当前读条/GCD，不能再把整个队列窗口叠加一次。
+    local lavaDue = lavaCD <= math.max(0, window - queue)
+    local lavaInstant = emInstant and lavaKnown and lavaDue and (flame > lavaCD+flight or not autoFlame)
+    local lavaReady = lavaKnown and lavaDue
         and (lavaInstant or (not moving and (flame > lavaCD+lavaCast+flight or not autoFlame)))
     local chainCast = math.max(Util.CastTime(S.ChainLightning), 0.1)
     local boltCast = Util.CastTime(S.LightningBolt)
     local nextGCD = math.max(1,1.5/(1+(UnitSpellHaste and UnitSpellHaste("player") or 0)/100))
     local filler = math.max(boltCast,nextGCD)
     local impact = lavaCD + (lavaInstant and 0 or lavaCast) + flight
-    if cycle.lavaWaitGUID~=UnitGUID("target") or lavaCD<=window or lavaCD>1 or lavaCasting then
-        cycle.lavaWaitAt,cycle.lavaWaitGUID=nil,nil
-    end
 
     local targetName = UnitName("target")
     local targetLife = Util.TargetDeadTime()
@@ -1178,14 +1176,7 @@ local function GetNextSpell()
         and lavaCD > chainCast + window and targetLife > chainCast + 1 then
         return S.ChainLightning
     end
-    -- 只在单体填充位等很短的队列空隙。冷却数据冻结时不续等，恢复正常填充。
-    if not inAOE and not emInstant and lavaKnown and lavaCD>window and lavaCD<=math.min(1,window+0.5)
-        and filler-lavaCD>=0.55 and targetLife>impact and (not autoFlame or flame>impact)
-        and (not IsSpellInRange or IsSpellInRange(Util.SpellName(S.LavaBurst),"target")~=0)
-        and (not IsUsableSpell or IsUsableSpell(S.LavaBurst)) then
-        cycle.lavaWaitAt,cycle.lavaWaitGUID=cycle.lavaWaitAt or (now+queue), targetGUID
-        if now-cycle.lavaWaitAt<0.55 then return -761 end
-    end
+    -- 熔岩爆裂尚不能接上这一条时，继续排闪电箭，不为普通冷却留空。
     return S.LightningBolt
 end
 
@@ -1197,7 +1188,7 @@ local ELEMENTAL_ACTIONS = {
     {49233, "macro", "/startattack\n/cast 烈焰震击"},
     {60043, "macro", "/startattack\n/cast 熔岩爆裂"},
     {49271, "macro", "/startattack\n/cast 闪电链"},
-    {49238,  "macro", "#showtooltip 闪电箭\n/cast 闪电箭\n/cqs"},  -- 填充闪电箭（10-12：移除萨隆邪铁炸弹+工程手套——炸弹改手动丢、手套移出 → 独立席位 -322 带急速门）
+    {49238,  "macro", "#showtooltip 闪电箭\n/cast 闪电箭"},  -- 填充闪电箭（10-12：移除萨隆邪铁炸弹+工程手套——炸弹改手动丢、手套移出 → 独立席位 -322 带急速门）
     {1320276, "macro", "#showtooltip 火山\n/startattack\n/cast [@cursor] 火山"},
     {61657, "macro", "/startattack\n/cast 火焰新星"},
     {2894, "macro", "/startattack\n/cast 火元素图腾"},
@@ -1224,7 +1215,7 @@ local ELEMENTAL_ACTIONS = {
     {-222,   "macro", "/use 狂野魔精药水"},
     {-320,   "macro", "#showtooltip\n/cast 狂暴(种族特长)\n/cast 血性狂怒(种族特长)\n/cast 狮心(种族特长)\n/cast 石像形态(种族特长)"},
     {-321,   "macro", "#showtooltip\n/cast 嗜血\n/cast " .. (Util.SpellName(32182) or "英勇")},
-    {-322,   "macro", "#showtooltip\n/use 10\n/cqs"},  -- 工程手套独立席位（10-12 方案乙：主循环带急速门推荐，对齐 v1.8 P05）；CS:GetGlovesCD 已内建无手套→999 及用后自愈认领
+    {-322,   "macro", "#showtooltip\n/use 10"},  -- 工程手套独立席位（10-12 方案乙：主循环带急速门推荐，对齐 v1.8 P05）；CS:GetGlovesCD 已内建无手套→999 及用后自愈认领
 }
 
 -- ============================================================

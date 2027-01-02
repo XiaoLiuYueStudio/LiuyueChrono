@@ -89,8 +89,8 @@ function Burst:IsDangerWindow()
 end
 
 -- 目标是否允许开爆发
-function Burst:IsVerifiedTarget()
-    return V2.Enemies and V2.Enemies:IsBossTarget("target", true) or false
+function Burst:IsVerifiedTarget(unit)
+    return V2.Enemies and V2.Enemies:IsBossTarget(unit or "target", true) or false
 end
 
 -- 某些随从也出现在首领框体中。保留它们的群攻规则，禁止消耗爆发。
@@ -100,9 +100,9 @@ local encounterAdds = {
     [754]={["突击机器人"]=true, ["废物机器人"]=true, ["废弃机器人"]=true, ["炸弹机器人"]=true},
     [756]={["尤格-萨隆的卫士"]=true, ["重压触须"]=true, ["不朽守护者"]=true},
 }
-function Burst:IsEncounterAdd(name)
+function Burst:IsEncounterAdd(name, unit)
     local policy=LiuyueChrono.TargetPolicy
-    local role=policy and policy.Actor and policy:Actor("target")
+    local role=policy and policy.Actor and policy:Actor(unit or "target")
     if role then return not role.burst end
     local id = tonumber(LiuyueChrono.currentEncounterID) or 0
     if id >= 100000 then id = id - 100000 end
@@ -112,21 +112,23 @@ function Burst:IsEncounterAdd(name)
     return bs and bs.IsKarazhanAdd and bs:IsKarazhanAdd(id, name) or false
 end
 
-function Burst:AllowedOnTarget()
+-- 治疗回蓝可对首领框施放，同样检查实际受术单位的首领身份、名单与场景。
+function Burst:AllowedOnTarget(unit)
+    unit = unit or "target"
     if V2:Enabled() and self:IsDangerWindow() then return false, "danger" end
-    if not UnitExists("target") or not UnitCanAttack("player", "target")
-        or UnitIsDead("target") then return false, "no_target" end
-    local now, guid = GetTime(), UnitGUID("target")
+    if not UnitExists(unit) or not UnitCanAttack("player", unit)
+        or UnitIsDead(unit) then return false, "no_target" end
+    local now, guid = GetTime(), UnitGUID(unit)
     local enc=LiuyueChrono.currentEncounterID
     if guid and self._targetAt == now and self._targetGUID == guid and self._targetEncounter==enc then
         return self._targetAllowed, self._targetReason
     end
-    local name = UnitName("target")
-    local verified = self:IsVerifiedTarget()
+    local name = UnitName(unit)
+    local verified = self:IsVerifiedTarget(unit)
     local policy = LiuyueChrono.TargetPolicy
     local hold = LiuyueChrono.BossStrats and LiuyueChrono.BossStrats.BurstHoldAddNames
     local allowed, reason
-    if self:IsEncounterAdd(name) or (hold and hold[name]) then
+    if self:IsEncounterAdd(name, unit) or (hold and hold[name]) then
         allowed, reason = false, "encounter_reserve"
     elseif policy and policy.ShouldBurst and not policy:ShouldBurst(name, verified) then
         allowed, reason = false, "target_list"

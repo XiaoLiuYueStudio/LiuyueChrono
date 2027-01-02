@@ -2,13 +2,14 @@
 -- 戒律牧（戒律牧师）治疗循环
 -- ==========================================
 -- 百分比阈值状态机（血量缺口按在途读条预计量修正后反推百分比）：
--- 苦修   血肉成灰 > 最低血线(<50%且<阈值) > 兜底阈值档（引导中不重复放）
+-- 苦修   血肉成灰 > 急救（有群疗时低于35%，否则低于50%，仍受用户血线限制） > 兜底阈值档（引导中不重复放）
 -- 保命   绝望祷言：自己血线<阈值瞬发自保（最高优先级，可关；用户确认后新增）
--- 真言盾  危险Debuff目标 > 危急保命(<50%) > 兜底阈值档（虚弱灵魂/已有盾跳过）
+-- 真言盾  危险Debuff目标 > 急救 > 战斗中优先目标保盾 > 兜底阈值档（虚弱灵魂/已有盾跳过）
 -- 愈合    危险Debuff目标(全团安全时) > 兜底阈值档 > 正在拉怪的坦克
 -- 快疗   血肉成灰 > 最低血线兜底
--- 回蓝   暗影魔：法力<阈值时放（救急优先级之后，可关；用户确认后新增）
--- 铺盾    全场安全时打地鼠铺盾：近战 > 远程 > 坦克(仅小队) > 自己垫底
+-- 群疗   同小队治疗祷言；自身与队友均受伤时联结治疗。心灵专注按策略附带在实际治疗宏。
+-- 回蓝   暗影魔：法力达到或低于阈值时对交战首领施放（急救优先）
+-- 铺盾   默认关闭；开启后仅战斗中法力充足时允许预铺。
 -- 脱战   同样参与治疗决策（掉血就奶，全队满血才回空转席）
 -- ============================================================
 local _, LiuyueChrono = ...
@@ -26,6 +27,9 @@ local S = {
     Penance = 53007,   -- 苦修
     Flash   = 48071,   -- 快速治疗
     PoM     = 48113,   -- 愈合祷言
+    Prayer  = 48072,   -- 治疗祷言
+    Binding = 48120,   -- 联结治疗
+    Focus   = 14751,   -- 心灵专注
     Desperate = 48173, -- 绝望祷言（瞬发自疗，2分钟CD；用户确认后新增）
     Shadowfiend = 34433, -- 暗影魔（回蓝宠物，5分钟CD；用户确认后新增）
 }
@@ -38,28 +42,6 @@ local D = {
 -- ==========================================
 
 -- ===== 治疗目标筛选（吸纳圣光之花 DRD_ZLMS_*，三治疗通用）=====
-local function TeamAllowed(unit)
-    if not UnitIsInMyRaid or not UnitIsInMyRaid(unit) then return true end
-    local n = tonumber(tostring(unit):match("raid(%d+)"))
-    if not n or not GetRaidRosterInfo then return true end
-    local sub = select(3, GetRaidRosterInfo(n))
-    if not sub then return true end
-    return LiuyueChrono:GetSpecConfig("healTeam" .. sub) ~= false
-end
-
-local function RoleAllowed(role)
-    local key = ({ TANK = "healRoleTank", MELEE = "healRoleMelee",
-                   RANGED = "healRoleRanged", HEALER = "healRoleHealer" })[role]
-    if not key then return true end
-    return LiuyueChrono:GetSpecConfig(key) ~= false
-end
-
-local function On(key)
-    return LiuyueChrono:GetSpecConfig(key) ~= false
-end
-
-
--- ===== 技能开关闸门（吸纳圣光之花面板）=====
 local GATE_KEY = {
     [S.PWS] = "enablePWS",
     [S.Penance] = "enablePenance",
@@ -74,27 +56,26 @@ local function Gate(spellId)
 end
 
 -- 目标筛选总闸（小队/职责）
-local function UnitAllowed(unit)
-    if not TeamAllowed(unit) then return false end
-    if UnitGroupRolesAssigned then
-        local r = UnitGroupRolesAssigned(unit)
-        if r == "TANK" and not On("healRoleTank") then return false end
-        if r == "HEALER" and not On("healRoleHealer") then return false end
-    end
-    return true
-end
-
--- 候选资格 = 目标筛选通过 + 原 Healable 判定（替代直接调用 HK.Healable）
 local function HKHealable(unit, spell)
-    return UnitAllowed(unit) and HK.Healable(unit, spell)
+    return HK.Healable(unit, spell) and (not HK.ProfileAllows or HK.ProfileAllows(unit))
 end
 
 local function GetDefaultConfig()
     return {
         penancePercent  = 50,     -- 苦修触发血量百分比
         shieldPercent   = 85,     -- 真言术盾触发血量百分比
+        priorityShield  = true,   -- 只对优先名单免除常规血线
+        blanketShield   = false,  -- 默认按血线与危险机制治疗
+        shieldManaFloor = 60,     -- 仅约束空闲预铺
         pomPercent      = 50,     -- 愈合祷言触发血量百分比
         flashPercent    = 50,     -- 快速治疗触发血量百分比
+        innerFocusMode  = 1,      -- 爆发治疗 / 冷却就绪 / 手动
+        enablePrayer    = true,
+        prayerPercent   = 70,
+        prayerCount     = 3,
+        enableBinding   = true,
+        bindingSelfPercent = 75,
+        bindingTargetPercent = 75,
         penancePredict  = 12000,  -- 苦修预计总治疗量（在途抵扣）
         flashPredict    = 5000,   -- 快速治疗预计治疗量（在途抵扣）
         tankHealth      = 40000,  -- 坦克血量判定阈值
@@ -127,11 +108,13 @@ local function GetDefaultConfig()
     }
 end
 
-local function LoadFlag(key)
+local function LoadFlag(key, default)
     local db = LiuyueChronoCommunityDB
-    if not db or type(db.specConfigs) ~= "table" then return false end
-    local cfg = db.specConfigs["discipline"]
-    return (type(cfg) == "table") and (cfg[key] == true)
+    local cfg = db and db.specs and db.specs["discipline"]
+    if cfg and cfg[key]~=nil then return cfg[key]==true end
+    local legacy = db and db.specConfigs and db.specConfigs["discipline"]
+    if legacy and legacy[key]~=nil then return legacy[key]==true end
+    return default==true
 end
 local support40 = LoadFlag("support40BG")
 
@@ -144,7 +127,7 @@ local tracker = HK.NewCastTracker({
 
 -- ==========================================
 -- 席位表：每个单位 × 盾/苦修/快疗/愈合 四个宏
--- 席位ID从 3000 起连续编号（30单位×4+空转=121，容量 254 内安全）
+-- 保持原有 3000 段编号；多人治疗和联动宏使用独立编号。
 -- ==========================================
 local UNITS = HK.BuildUnits(false, support40)
 
@@ -159,7 +142,7 @@ for i, unit in ipairs(UNITS) do
         DISC_ACTIONS[#DISC_ACTIONS + 1] = {
             id, "macro",
             "/cast [@" .. unit .. ",help,nodead] " .. (Util.SpellName(spellId) or ""),
-            GetSpellTexture(spellId),
+            GetSpellTexture(spellId), hint=Util.SpellName(spellId), unit=unit,
         }
         seatOf[spellId] = seatOf[spellId] or {}
         seatOf[spellId][unit] = id
@@ -170,24 +153,57 @@ DISC_ACTIONS[#DISC_ACTIONS + 1] = {
     NOOP_ID, "macro", "/stopmacro", GetSpellTexture(S.Penance),
 }
 
--- 绝望祷言/暗影魔全局自身席（无目标施法；未学时宏按下不生效，
--- 决策侧另有 SpellReady/IsSpellKnown 闸门兼做保底）
-local DESP_SEAT_ID, FIEND_SEAT_ID = nil, nil
+-- 绝望祷言只对自己生效。保留原有暗影魔席位号作为当前目标宏。
+local DESP_SEAT_ID
 if Util.SpellName(S.Desperate) ~= nil then
     DESP_SEAT_ID = 3000 + #DISC_ACTIONS + 1
     DISC_ACTIONS[#DISC_ACTIONS + 1] = {
         DESP_SEAT_ID, "macro",
         "/cast " .. (Util.SpellName(S.Desperate) or "绝望祷言"),
-        GetSpellTexture(S.Desperate),
+        GetSpellTexture(S.Desperate), hint="绝望祷言", unit="player",
     }
 end
-if Util.SpellName(S.Shadowfiend) ~= nil then
-    FIEND_SEAT_ID = 3000 + #DISC_ACTIONS + 1
-    DISC_ACTIONS[#DISC_ACTIONS + 1] = {
-        FIEND_SEAT_ID, "macro",
-        "/cast " .. (Util.SpellName(S.Shadowfiend) or "暗影魔"),
-        GetSpellTexture(S.Shadowfiend),
-    }
+-- 提示实际的暗影魔目标，玩家自行施放。
+local fiends = {}
+local fiendName = Util.SpellName(S.Shadowfiend) or "暗影魔"
+for _, unit in ipairs({"target","targettarget","focustarget","boss1","boss2","boss3","boss4","boss5"}) do
+    local macro = "/cast [@"..unit..",harm,nodead,combat,nochanneling] "..fiendName
+    local entry = {3000 + #DISC_ACTIONS + 1, "macro", macro, GetSpellTexture(S.Shadowfiend), discFiend=unit, hint=fiendName, unit=unit}
+    DISC_ACTIONS[#DISC_ACTIONS+1] = entry
+    fiends[#fiends+1] = entry
+end
+
+-- 旧技能的席位号和自定义宏保持原样。新技能与专注联动宏在加载时登记，战斗中只选现成宏。
+local names = {
+    [S.Shadowfiend]=fiendName, [S.Prayer]="治疗祷言", [S.Binding]="联结治疗", [S.Focus]="心灵专注",
+    [S.PWS]="真言术：盾", [S.Penance]="苦修", [S.Flash]="快速治疗", [S.PoM]="愈合祷言",
+}
+local groupActions, withFocus = {}, {}
+local directHeal = {}
+seatOf[S.Prayer], seatOf[S.Binding] = {}, {}
+for i, unit in ipairs(UNITS) do
+    local cast = "/cast [@" .. unit .. ",help,nodead] "
+    local guard = "/stopmacro [channeling][@" .. unit .. ",noexists][@" .. unit .. ",nohelp][@" .. unit .. ",dead]\n"
+    for _, spell in ipairs({S.Prayer, S.Binding}) do
+        if spell ~= S.Binding or unit ~= "player" then
+            local id = 3300 + i * 2 + (spell == S.Binding and 1 or 0)
+            seatOf[spell][unit] = id
+            directHeal[id] = true
+            DISC_ACTIONS[#DISC_ACTIONS+1] = {id, "macro", cast..names[spell], GetSpellTexture(spell), hint=names[spell], unit=unit}
+        end
+    end
+    for _, spell in ipairs({S.Prayer, S.Binding, S.Penance, S.Flash, S.PoM, S.PWS}) do
+        local plain = seatOf[spell][unit]
+        if plain then
+            local id = 3600 + #groupActions
+            withFocus[plain] = id
+            directHeal[id] = directHeal[plain]
+            groupActions[#groupActions+1] = {
+                id, "macro", guard .. "/cast [@player] 心灵专注\n" .. cast .. names[spell],
+                GetSpellTexture(spell), displayLabel="心灵专注 + "..names[spell], displaySpell=spell, hint="心灵专注 + "..names[spell], unit=unit,
+            }
+        end
+    end
 end
 
 local function Seat(spellId, unit)
@@ -210,8 +226,145 @@ end
 local function ManaPct()
     local m = (UnitMana and UnitMana("player")) or (UnitPower and UnitPower("player")) or 0
     local mx = (UnitManaMax and UnitManaMax("player")) or (UnitPowerMax and UnitPowerMax("player")) or 0
-    if mx <= 0 then return 100 end
+    if mx <= 0 then return nil end
     return m / mx * 100
+end
+
+local function ReadyRank(spell)
+    local skills = LiuyueChrono.RotationSkills
+    local rank
+    if skills and skills.Learned then
+        rank = skills.Learned(names[spell], spell)
+    elseif IsSpellKnown and IsSpellKnown(spell) then
+        rank = spell
+    end
+    if not rank then return end
+    rank = type(rank) == "number" and rank or spell
+    if not HK.SpellReady(rank) then return end
+    if IsUsableSpell then
+        local usable, lowMana = IsUsableSpell(rank)
+        if not usable or usable == 0 or (lowMana and lowMana ~= 0) then return end
+    end
+    return rank
+end
+
+local function FiendReady()
+    return Cfg("useShadowfiend", true) and UnitAffectingCombat("player")
+        and (ManaPct() or 101) <= Cfg("fiendManaPct",40) and not UnitChannelInfo("player")
+        and ReadyRank(S.Shadowfiend)
+end
+
+local function FiendTarget(unit)
+    if unit == "targettarget" and not UnitIsFriend("player","target") then return false end
+    if not UnitExists(unit) or UnitIsDeadOrGhost(unit) or not UnitCanAttack("player",unit)
+        or not UnitAffectingCombat(unit) or (UnitIsPlayer and UnitIsPlayer(unit)) then return false end
+    -- 正在主动选中敌人时，不越过当前目标把回蓝宠物派到另一个首领。
+    if unit ~= "target" and UnitExists("target") and UnitCanAttack("player","target")
+        and not UnitIsDeadOrGhost("target") then return false end
+    return IsSpellInRange(fiendName, unit) == 1 and Util.SceneBurstOK(unit)
+end
+
+-- 当前读条预测和客户端预计治疗可能包含同一笔治疗，取两者中较高的有效血量。
+local function EffectivePct(info)
+    if not UnitGetIncomingHeals or info.hpMax <= 0 then return info.pct end
+    local incoming = UnitGetIncomingHeals(info.unit) or 0
+    if incoming <= 0 then return info.pct end
+    return math.min(100, math.max(info.pct, (UnitHealth(info.unit) + incoming) * 100 / info.hpMax))
+end
+
+-- 同队有多个可选落点时，优先覆盖更多伤员，其次看总缺血比例和施法目标血量。
+-- 客户端没有提供副本内坐标时，按实际小队和治疗射程判断。
+local function PrayerTarget(groups, need, rank)
+    local best, count, missing
+    for team=1,8 do
+        local group = groups[team]
+        if group and group.hurt >= need then
+            if UnitPosition then
+                for _, member in ipairs(group) do
+                    local x, y, _, map = UnitPosition(member.unit)
+                    member.x, member.y, member.map = x, y, map
+                end
+            end
+            for _, center in ipairs(group) do
+                local n, gap = 0, 0
+                for _, member in ipairs(group) do
+                    -- 仅伤员计数。健康队友要有坐标证实能覆盖伤员，才有理由作为中心。
+                    local located = center.x and center.y and member.x and member.y
+                    if member.hurt and ((not located and center.hurt) or (located and center.map == member.map
+                        and (center.x-member.x)^2 + (center.y-member.y)^2 <= 30^2)) then
+                        n, gap = n+1, gap+100-member.effective
+                    end
+                end
+                if n >= need and (not rank or HK.Healable(center.unit,rank)) and (not best or n > count or (n == count and
+                    (gap > missing or (gap == missing and center.effective < best.effective)))) then
+                    best, count, missing = center, n, gap
+                end
+            end
+        end
+    end
+    return best and best.unit
+end
+
+-- 只在同一实际小队内计数，不能把 player、partyN、raidN 当成三名队员。
+-- 团队只统计 raidN；名册还没就绪时跳过未知分组，不把全团合并为一队。
+local function MultiHeal(basics, isParty, moving, mode)
+    local prayerOn = not moving and Cfg("enablePrayer", true)
+    local bindingOn = not moving and Cfg("enableBinding", true)
+    if not prayerOn and not bindingOn and mode ~= 1 then return end
+    local prayerHP = Cfg("prayerPercent", 70)
+    local need = Cfg("prayerCount", 3)
+    local selfHP = Cfg("bindingSelfPercent", 75)
+    local targetHP = Cfg("bindingTargetPercent", 75)
+    local groups, seen = {}, {}
+    local me, partner, partnerPct = 100, nil, 100
+    for _, info in ipairs(basics) do
+        local unit = info.unit
+        local index = not isParty and tonumber(unit:match("^raid(%d+)$"))
+        local guid = UnitGUID(unit) or unit
+        if (isParty or index) and info.hpMax > 0 and not seen[guid] then
+            seen[guid] = true
+            local pct = EffectivePct(info)
+            if UnitIsUnit(unit, "player") then
+                me = pct
+            elseif bindingOn and pct < targetHP and pct < partnerPct then
+                partner, partnerPct = unit, pct
+            end
+            local team
+            if isParty then team = 1
+            elseif GetRaidRosterInfo then team = select(3, GetRaidRosterInfo(index)) end
+            if team and team >= 1 and team <= 8 then
+                local g = groups[team]
+                if not g then g = {hurt=0}; groups[team] = g end
+                info.effective = pct
+                info.hurt = pct < 100 and pct <= prayerHP
+                if info.hurt then g.hurt = g.hurt + 1 end
+                g[#g+1] = info
+            end
+        end
+    end
+    local rank = prayerOn and ReadyRank(S.Prayer)
+    local best = PrayerTarget(groups, need, rank)
+    local prayer = best and rank and Seat(S.Prayer, best)
+    local binding
+    if partner and me < selfHP then
+        local rank = ReadyRank(S.Binding)
+        if rank and HK.Healable(partner, rank) then binding = Seat(S.Binding, partner) end
+    end
+    -- 两人中有人危急时优先短读条。通常先照顾达到人数要求的小队。
+    local urgent = binding and math.min(me, partnerPct) < 50
+    return prayer, binding, urgent, best ~= nil
+end
+
+-- 先确定真正需要的治疗，再决定是否附带心灵专注。没有独立的空转专注推荐。
+local function FocusedHeal(id, mode, pressure, spell)
+    if not withFocus[id] or (mode ~= 1 and mode ~= 2) or not UnitAffectingCombat("player") then return id end
+    if mode == 1 and not pressure and not HK.HasAura("player", 2825, false, false)
+        and not HK.HasAura("player", 32182, false, false) and not HK.HasAura("player", 10060, false, false) then
+        return id
+    end
+    if HK.HasAura("player", S.Focus, false, false) or not ReadyRank(S.Focus) then return id end
+    if spell and not ReadyRank(spell) then return id end
+    return withFocus[id]
 end
 
 local function Decide(unitList, isParty)
@@ -324,35 +477,66 @@ local function Decide(unitList, isParty)
         return DESP_SEAT_ID
     end
 
+    local focusMode = Cfg("innerFocusMode", 1)
+    -- GetNextSpell 已确认读条和公共冷却进入施法队列窗口。允许在快疗收尾时预选祷言。
+    local casting = UnitCastingInfo("player")
+    local busy = moving or (casting and casting ~= names[S.Flash])
+    local prayer, binding, urgentPair, groupDamage = MultiHeal(basics, isParty, busy, focusMode)
+    local pressure = groupDamage or lowestPct < 50
+    -- 仅在祷言确实可放时收窄单体急救范围，避免一名中度掉血者长期压住整队群疗。
+    local rescue = prayer and 35 or 50
+    local function Heal(spell, unit)
+        return FocusedHeal(Seat(spell, unit), focusMode, pressure, spell)
+    end
+
     -- 苦修：血肉成灰
     if penanceReady and not penanceChanneling and incinerateUnit ~= "" and not moving then
-        if Gate(S.Penance) then return Seat(S.Penance, incinerateUnit) end
+        if Gate(S.Penance) then return Heal(S.Penance, incinerateUnit) end
     end
-    -- 苦修：绝对最低血线（<50% 且满足阈值）
+    -- 苦修：危急队友，仍遵守用户血线。
     if penanceReady and not penanceChanneling and lowestUnit ~= ""
-        and lowestPct < 50 and lowestPct < cfgPenance and not moving then
-        if Gate(S.Penance) then return Seat(S.Penance, lowestUnit) end
+        and lowestPct < rescue and lowestPct < cfgPenance and not moving then
+        if Gate(S.Penance) then return Heal(S.Penance, lowestUnit) end
     end
     -- 快疗：血肉成灰
     if incinerateUnit ~= "" and not moving then
-        if Gate(S.Flash) then return Seat(S.Flash, incinerateUnit) end
+        if Gate(S.Flash) then return Heal(S.Flash, incinerateUnit) end
     end
     -- 盾：危险Debuff目标（无虚弱且无盾）
     if tocDebuffUnit ~= ""
         and not HK.HasAura(tocDebuffUnit, D.WeakenedSoul, true, false)
         and not HK.HasAura(tocDebuffUnit, S.PWS, false, false) then
-        if Gate(S.PWS) then return Seat(S.PWS, tocDebuffUnit) end
+        if Gate(S.PWS) then return Heal(S.PWS, tocDebuffUnit) end
     end
     -- 愈合：危险Debuff目标（全团安全前提，无愈合无盾）
     if pomReady and tocDebuffUnit ~= "" and lowestPct >= 50
         and not HK.HasAura(tocDebuffUnit, S.PoM, false, false)
         and not HK.HasAura(tocDebuffUnit, S.PWS, false, false) then
-        if Gate(S.PoM) then return Seat(S.PoM, tocDebuffUnit) end
+        if Gate(S.PoM) then return Heal(S.PoM, tocDebuffUnit) end
     end
-    -- 盾：危急保命（<50% 且满足阈值）
-    if noShieldUnit ~= "" and noShieldPct < 50 and noShieldPct < cfgShield then
-        if Gate(S.PWS) then return Seat(S.PWS, noShieldUnit) end
+    -- 盾：危急保命。
+    if noShieldUnit ~= "" and noShieldPct < rescue and noShieldPct < cfgShield then
+        if Gate(S.PWS) then return Heal(S.PWS, noShieldUnit) end
     end
+
+    if urgentPair and (not prayer or lowestPct < rescue) then return FocusedHeal(binding, focusMode, true) end
+    if lowestPct < rescue and lowestPct < cfgFlash and not moving and Gate(S.Flash) then
+        return Heal(S.Flash, lowestUnit)
+    end
+
+    if lowestPct >= rescue and FiendReady() then
+        for _, entry in ipairs(fiends) do
+            if FiendTarget(entry.discFiend) then return entry[1] end
+        end
+    end
+    if prayer then return FocusedHeal(prayer, focusMode, true) end
+
+    if UnitAffectingCombat("player") and Cfg("priorityShield",true) and Gate(S.PWS) and ReadyRank(S.PWS) then
+        for _, unit in ipairs(prio) do
+            if shieldOKOf[unit] and HK.Healable(unit,S.PWS) then return Heal(S.PWS, unit) end
+        end
+    end
+    if binding then return FocusedHeal(binding, focusMode, pressure) end
 
     -- ===== 优先治疗目标（面板 3 槽，按面板顺序）：危急救急之后、常规兜底之前 =====
     -- 套盾/苦修/愈合/快疗均优先给优先目标：prio[1] 逐项判完再轮 prio[2]，尊重面板优先级
@@ -361,19 +545,19 @@ local function Decide(unitList, isParty)
         if ppct then
             -- 盾：无盾且未虚弱灵魂即先套（预防性，血线阈值用 shieldPercent）
             if shieldOKOf[pu] and ppct < cfgShield then
-                if Gate(S.PWS) then return Seat(S.PWS, pu) end
+                if Gate(S.PWS) then return Heal(S.PWS, pu) end
             end
             -- 苦修：优先目标血线低于苦修线（站桩）
             if penanceReady and not penanceChanneling and ppct < cfgPenance and not moving then
-                if Gate(S.Penance) then return Seat(S.Penance, pu) end
+                if Gate(S.Penance) then return Heal(S.Penance, pu) end
             end
             -- 愈合：优先目标无愈合无盾且低于愈合线
             if pomReady and pomOKOf[pu] and ppct < cfgPom then
-                if Gate(S.PoM) then return Seat(S.PoM, pu) end
+                if Gate(S.PoM) then return Heal(S.PoM, pu) end
             end
             -- 快疗：优先目标低于快疗线（站桩）
             if ppct < cfgFlash and not moving then
-                if Gate(S.Flash) then return Seat(S.Flash, pu) end
+                if Gate(S.Flash) then return Heal(S.Flash, pu) end
             end
         end
     end
@@ -381,15 +565,15 @@ local function Decide(unitList, isParty)
     -- 苦修：兜底阈值档
     if penanceReady and not penanceChanneling and lowestUnit ~= ""
         and lowestPct < cfgPenance and not moving then
-        if Gate(S.Penance) then return Seat(S.Penance, lowestUnit) end
+        if Gate(S.Penance) then return Heal(S.Penance, lowestUnit) end
     end
     -- 愈合：兜底阈值档
     if pomReady and noPomUnit ~= "" and noPomPct < cfgPom then
-        if Gate(S.PoM) then return Seat(S.PoM, noPomUnit) end
+        if Gate(S.PoM) then return Heal(S.PoM, noPomUnit) end
     end
     -- 盾：兜底阈值档
     if noShieldUnit ~= "" and noShieldPct < cfgShield then
-        if Gate(S.PWS) then return Seat(S.PWS, noShieldUnit) end
+        if Gate(S.PWS) then return Heal(S.PWS, noShieldUnit) end
     end
     -- 愈合：正在拉怪的坦克（全团安全前提）
     if pomReady and pomTank ~= "" and lowestPct >= 50 then
@@ -397,17 +581,11 @@ local function Decide(unitList, isParty)
     end
     -- 快疗：最低血线兜底
     if lowestUnit ~= "" and lowestPct < cfgFlash and not moving then
-        if Gate(S.Flash) then return Seat(S.Flash, lowestUnit) end
+        if Gate(S.Flash) then return Heal(S.Flash, lowestUnit) end
     end
-    -- 暗影魔：救急分支都没事可干且法力<阈值时放（回蓝窗口留给后续循环；
-    -- 5分钟CD自然低频，盾兜底/铺盾排它后面不挤占救人时机）
-    if Cfg("useShadowfiend", true) and FIEND_SEAT_ID and Util.SceneBurstOK()
-        and ManaPct() < Cfg("fiendManaPct", 40)
-        and HK.SpellReady(S.Shadowfiend)
-        and (not IsSpellKnown or IsSpellKnown(S.Shadowfiend)) then
-        return FIEND_SEAT_ID
-    end
-    -- 全场安全：打地鼠铺盾（近战 > 远程 > 坦克仅小队模式 > 自己垫底）
+    -- 空闲预铺单独授权。急救、特殊减益、血线盾和回蓝均在上面优先处理。
+    if not Cfg("blanketShield",false) or not UnitAffectingCombat("player")
+        or (ManaPct() or -1) < (tonumber(Cfg("shieldManaFloor",60)) or 60) then return NOOP_ID end
     if firstMeleeNoShield ~= "" then
         if Gate(S.PWS) then return Seat(S.PWS, firstMeleeNoShield) end
     end
@@ -435,10 +613,38 @@ local function OPT_FOHL()
         t[key] = {
             type = "toggle", name = name, desc = desc, order = order,
             get = function() return LiuyueChrono:GetSpecConfig(key) ~= false end,
-            set = function(_, v) LiuyueChrono:SetSpecConfig(key, v and true or false) end,
+            set = function(_, v) LiuyueChrono:SetSpecConfig(key, v and true or false); lastCalcTime, lastSeatID = -1, nil end,
         }
     end
+t.hdrDiscHeal = { type="header", name="【心灵专注与多人治疗】", order=13 }
+    local function save(key, value)
+        LiuyueChrono:SetSpecConfig(key, value)
+        lastCalcTime, lastSeatID = -1, nil
+    end
+    local function slider(key, label, order, initial, desc, people)
+        local low, high, step = people and 1 or 10, people and 5 or 100, people and 1 or 5
+        t[key] = {
+            type="range", name=label, order=order, desc=desc, min=low, max=high, step=step,
+            get=function() return Cfg(key, initial) end,
+            set=function(_, v) save(key, math.min(high, math.max(low, tonumber(v) or initial))) end,
+        }
+    end
+    local modes = { "爆发治疗", "冷却就绪", "手动" }
+    t.innerFocusMode = {
+        type="select", name="心灵专注", order=14, values=modes,
+        desc="仅战斗中随有效治疗使用。爆发治疗在嗜血、英勇、能量灌注、同队群伤达标或有人低于50%时开启。冷却就绪时配合下一次治疗。手动时保留给自己。",
+        get=function() return Cfg("innerFocusMode", 1) end,
+        set=function(_, v) v=tonumber(v); if modes[v] then save("innerFocusMode", v) end end,
+    }
+    T("enablePrayer", "使用治疗祷言", "仅统计同一小队内符合治疗条件的伤员。能取得坐标时，优先选择30码内覆盖伤员更多的目标。", 15)
+    slider("prayerPercent", "治疗祷言血线（%）", 16, 70, "预计血量不高于此值的伤员计入人数，满血不计入。")
+    slider("prayerCount", "治疗祷言人数", 17, 3, "同一小队达到血线条件的伤员数。达标后优先群疗，低于35%时先救急。", true)
+    T("enableBinding", "使用联结治疗", "自身和另一名队友均低于对应血线时治疗两人，独立于快速治疗开关。", 18)
+    slider("bindingSelfPercent", "联结治疗自身血线（%）", 19, 75, "自身预计血量低于此值时考虑联结治疗。")
+    slider("bindingTargetPercent", "联结治疗队友血线（%）", 20, 75, "从低于此血线的队友中选择预计血量最低者。")
+
     t.hdrSkill = { type = "header", name = "【技能开关】", order = 40 }
+    T("priorityShield", "优先目标保持真言术：盾", "战斗中按优先名单顺序补盾，名单内不受盾血线限制。已有盾、虚弱灵魂、停疗或超距时跳过。急救与达标群疗优先。", 3.05)
     T("enablePWS", "使用真言术盾", nil, 41)
     T("enablePenance", "使用苦修", nil, 42)
     T("enablePoM", "使用愈合祷言", nil, 43)
@@ -454,7 +660,7 @@ local function OPT_FOHL()
         t[key] = {
             type = "toggle", name = "队 " .. i, order = 70 + i,
             get = function() return LiuyueChrono:GetSpecConfig(key) ~= false end,
-            set = function(_, v) LiuyueChrono:SetSpecConfig(key, v and true or false) end,
+            set = function(_, v) LiuyueChrono:SetSpecConfig(key, v and true or false); lastCalcTime, lastSeatID = -1, nil end,
         }
     end
     return t
@@ -464,13 +670,14 @@ LiuyueChrono:RegisterRotation("discipline", {
     meta = {
         class = "PRIEST", tab = 1, order = 1, label = "戒律",
         sqw = 400, sqwLabel = "法系400",
-        healer = true,
+        healer = true, idleAction = NOOP_ID,
         keyTalents = {
             { tab = 1, spellID = 53007, name = "苦修" },
             { tab = 1, spellID = 10060, name = "能量灌注" },
         },
     },
     ActionEntries = DISC_ACTIONS,
+    GroupActions = groupActions,
     name = "小六月（牧师-戒律）",
     GetDefaultConfig = GetDefaultConfig,
 
@@ -488,10 +695,22 @@ LiuyueChrono:RegisterRotation("discipline", {
             },
             shieldPercent = {
                 type = "range", name = "真言术盾血线",
-                desc = "目标血量低于该百分比时给盾（默认85）",
+                desc = "普通队员低于此血线时给盾（默认85%）。开启保盾后，战斗中的优先目标不受此限制。",
                 min = 30, max = 100, step = 5, order = 3,
                 get = function() return LiuyueChrono:GetSpecConfig("shieldPercent") or 85 end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("shieldPercent", v) end,
+            },
+            blanketShield = {
+                type="toggle", name="空闲预铺盾", order=3.1,
+                desc="默认关闭。开启后仅在战斗中且法力充足时给健康队友预铺。关闭不影响血线盾和危险减益救急。",
+                get=function() return Cfg("blanketShield",false)==true end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("blanketShield",v) end,
+            },
+            shieldManaFloor = {
+                type="range", name="预铺盾最低法力（%）", order=3.2,
+                min=0, max=100, step=5, desc="法力低于此值停止空闲预铺，默认 60%。",
+                get=function() return Cfg("shieldManaFloor",60) end,
+                set=function(_,v) LiuyueChrono:SetSpecConfig("shieldManaFloor",v) end,
             },
             pomPercent = {
                 type = "range", name = "愈合祷言血线",
@@ -537,14 +756,14 @@ LiuyueChrono:RegisterRotation("discipline", {
             },
             useShadowfiend = {
                 type = "toggle", name = "自动暗影魔",
-                desc = "以首领为目标，法力低于阈值且无需救急时自动放暗影魔回蓝（5分钟CD）",
+                desc = "战斗中优先对当前首领施放，治疗队友时可经队友目标、焦点目标或首领框回蓝，不切换目标。",
                 order = 10,
                 get = function() return LiuyueChrono:GetSpecConfig("useShadowfiend") end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("useShadowfiend", v) end,
             },
             fiendManaPct = {
                 type = "range", name = "暗影魔法力线",
-                desc = "法力百分比低于该值时才放暗影魔（默认40%）",
+                desc = "法力达到或低于此值时使用暗影魔（默认40%）",
                 min = 10, max = 80, step = 5, order = 11,
                 get = function() return LiuyueChrono:GetSpecConfig("fiendManaPct") or 40 end,
                 set = function(_, v) LiuyueChrono:SetSpecConfig("fiendManaPct", v) end,
@@ -605,12 +824,21 @@ LiuyueChrono:RegisterRotation("discipline", {
         -- 脱战同样参与治疗决策（旧版返回 6603 会引导 /startattack 误切敌对目标）
         -- 全队满血时 Decide 自然回空转席
 
-        local GCD = CS:GetSpellCD(61304)
-        if UnitCastingInfo("player") or UnitChannelInfo("player") then
-            GCD = Util.GCDCover(GCD)
+        local cast = UnitCastingInfo("player")
+        local channel = UnitChannelInfo("player")
+        if channel or cast == names[S.Prayer] or cast == names[S.Binding] then
+            -- 不打断苦修等引导。群疗落地前血条未同步，避免再排一发相同的读条。
+            lastCalcTime, lastSeatID = -1, nil
+            return NOOP_ID
         end
+        local GCD = CS:GetSpellCD(61304) or 0
+        if cast then GCD = Util.GCDCover(GCD) end
         local now = GetTime()
-        if (now - lastCalcTime >= 0.5) and (GCD <= Util.CastWindow()) then
+        if lastSeatID and ((directHeal[lastSeatID] and HK.IsMoving())
+            or ((directHeal[lastSeatID] or lastSeatID >= 3600) and (GCD > Util.CastWindow() or cast))) then
+            lastCalcTime, lastSeatID = -1, nil
+        end
+        if (now - lastCalcTime >= 0.15) and (GCD <= Util.CastWindow()) then
             lastCalcTime = now
             -- 分组形态走 HK.GroupMode()：原先直接问 GetNumRaidMembers /
             -- GetNumPartyMembers，这两个 API 在 5.0.4 就被移除了，当前环境恒为 nil

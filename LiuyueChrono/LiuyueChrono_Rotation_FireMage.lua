@@ -380,7 +380,7 @@ local function GetNextSpell()
 
     -- ===== 基础量 =====
     local GCD = CS:GetSpellCD(S.GCD)
-    local CastWindow = Util.CastWindow()
+    local CastWindow = Util.CastWindow(0)
     local inCombat = UnitAffectingCombat("player")          -- 参考 n
     local isBoss = APL:IsBossFight()                        -- 参考 d = isBoss()
     -- 参考 x = isTargetBossOrInNpcList()：当前目标是Boss或在白名单NPC里
@@ -779,10 +779,10 @@ local FIRE_MAGE_ACTIONS = {
 {-221, "macro", "/startattack\n/use 不灭药水"},
 {-222, "macro", "/startattack\n/use 狂野魔精药水"},
 -- 【11-14 用户方案】药水 + 火球术合并席位：喝不下去也照样读火球，不空转
-{-33406, "macro", "#showtooltip 火球术\n/startattack\n/use 速度药水\n/cast 火球术\n/cqs"},
-{-33407, "macro", "#showtooltip 火球术\n/startattack\n/use 狂野魔法药水\n/cast 火球术\n/cqs"},
-{-33408, "macro", "#showtooltip 火球术\n/startattack\n/use 不灭药水\n/cast 火球术\n/cqs"},
-{-33409, "macro", "#showtooltip 火球术\n/startattack\n/use 狂野魔精药水\n/cast 火球术\n/cqs"},
+{-33406, "macro", "#showtooltip 火球术\n/startattack\n/use 速度药水\n/cast 火球术"},
+{-33407, "macro", "#showtooltip 火球术\n/startattack\n/use 狂野魔法药水\n/cast 火球术"},
+{-33408, "macro", "#showtooltip 火球术\n/startattack\n/use 不灭药水\n/cast 火球术"},
+{-33409, "macro", "#showtooltip 火球术\n/startattack\n/use 狂野魔精药水\n/cast 火球术"},
 }
 
 -- ============================================================

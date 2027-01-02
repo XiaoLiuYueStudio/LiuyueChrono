@@ -104,6 +104,16 @@ local function ScanAura(queryFn, unit, spellId, filter)
         local matched = (name == spellName)
             or (type(r10) == "number" and r10 == spellId)
             or (type(r11) == "number" and r11 == spellId)
+        -- 奶骑只维护自己的长期光环。58597 是同名的短时吸收效果，不是 53601。
+        if matched and (spellId == 53563 or spellId == 53601) then
+            if spellId == 53601 and (r10 == 58597 or r11 == 58597) then matched = false end
+            local source = type(arg7) == "string" and arg7 or (type(arg8) == "string" and arg8)
+            if source and filter == "HELPFUL|PLAYER" and source ~= "player"
+                and source ~= UnitGUID("player") and not UnitIsUnit(source,"player") then matched = false end
+            -- 已过期而尚未移除的光环不能把到期时间戳当成剩余秒数。
+            local expiry = type(arg7) == "number" and arg7 or r6
+            if source and type(expiry) == "number" and expiry > 0 and expiry <= GetTime() then matched = false end
+        end
         if matched then
             local expTime = nil
             if type(arg7) == "number" then expTime = arg7

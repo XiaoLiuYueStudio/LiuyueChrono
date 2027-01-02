@@ -36,7 +36,7 @@ local catalog = {
     affliction={"暗影箭 腐蚀术 痛苦无常 痛苦诅咒 鬼影缠身 吸取灵魂","","暗影箭"},
     demonology={"暗影箭 烧尽 灵魂之火 腐蚀术 献祭","恶魔变形 恶魔增效","暗影箭 烧尽"},
     destruction={"烧尽 暗影箭 献祭 燃烧 混乱之箭 腐蚀术","恶魔增效","烧尽 暗影箭"},
-    frost_dk={"冰冷触摸 暗影打击 湮没 冰霜打击 凛风冲击 鲜血打击","铜墙铁壁 死从天降 符文武器增效","冰冷触摸 暗影打击 鲜血打击"},
+    frost_dk={"冰冷触摸 暗影打击 传染 湮没 冰霜打击 凛风冲击 鲜血打击","铜墙铁壁 死从天降 符文武器增效","冰冷触摸 暗影打击 鲜血打击"},
     unholy_dk={"冰冷触摸 暗影打击 天灾打击 鲜血打击 死亡缠绕","召唤石像鬼 符文武器增效","暗影打击 鲜血打击"},
     blood_dk={"冰冷触摸 暗影打击 鲜血打击 心脏打击 灵界打击 死亡缠绕","符文刃舞 符文武器增效","暗影打击 鲜血打击"},
 }
@@ -129,6 +129,15 @@ local function RegisterCatalog(spec, rotation, data)
             local key, option = FindConfig(options, name)
             local card = {name=name, utility=group==2, key=key, option=option,
                 skillKey="skillEnabled:" .. name}
+            -- 技能卡与策略共用一个枚举值。宏编辑、禁用检查继续使用布尔接口。
+            if name=="传染" and options.pestilenceMode then
+                local mode=options.pestilenceMode
+                card.key,card.skillMode,card.id="pestilenceMode",mode,50842
+                card.option={
+                    get=function() return mode.get()~="off" end,
+                    set=function(_,on) mode.set(nil,on and "auto" or "off") end,
+                }
+            end
             cards[#cards+1], wanted[name] = card, card
         end
     end
@@ -292,14 +301,24 @@ function Skills.IsCasterDPS(rotation)
     return class == "MAGE" or class == "WARLOCK"
 end
 
-function Skills.Fallback(rotation, respectCasting)
+function Skills.Fallback(rotation, respectCasting, disabledCard)
     if not rotation or (rotation.meta and rotation.meta.healer) then return 6603 end
     if not UnitCanAttack("player", "target") or UnitIsDead("target")
         or (UnitChannelInfo and UnitChannelInfo("player")) then return 6603 end
-    if respectCasting and UnitCastingInfo and UnitCastingInfo("player") then return 6603 end
+    local casting = respectCasting and UnitCastingInfo and UnitCastingInfo("player")
+    if casting then
+        -- 法师的原技能卡关闭或不可用时，允许在当前读条末端预排仍然启用的填充技。
+        -- 保留引导、场景停手、无目标和非技能卡路径原有的保护。
+        if not disabledCard or not rotation.meta or rotation.meta.class ~= "MAGE"
+            or not UnitAffectingCombat("player") or (L.WAHost and L.WAHost:IsWA()) then return 6603 end
+    end
     local moving = respectCasting and GetUnitSpeed and GetUnitSpeed("player") > 0
     local guard = respectCasting and L.V2 and L.V2.CastGuard
-    local gcd, window = L.CombatState:GetSpellCD(61304), L.Util.CastWindow()
+    local gcd, window = L.CombatState:GetSpellCD(61304), L.Util.CastWindow(casting and 0 or nil)
+    if casting then
+        gcd = L.Util.GCDCover(gcd)
+        if gcd > window then return 6603 end
+    end
     local function pick(list)
         for _, fallback in ipairs(list) do
             local id = fallback.learned()
@@ -318,7 +337,7 @@ end
 
 function Skills.Resolve(rotation, action)
     if not rotation.SkillBySeat or Skills.CanUse(rotation, action) then return action end
-    return Skills.Fallback(rotation, Skills.IsCasterDPS(rotation))
+    return Skills.Fallback(rotation, Skills.IsCasterDPS(rotation), true)
 end
 
 for spec, rotation in pairs(L.Rotations) do
